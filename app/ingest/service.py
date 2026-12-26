@@ -1,11 +1,14 @@
+"""Belge işleme: metin çıkarma, parçalama, embedding ve veritabanına yazma."""
+
 import asyncio
 import logging
 from pathlib import Path
 from uuid import UUID
 
-from . import db, ollama
+from .. import db
+from ..config import settings
+from ..llm import ollama
 from .chunking import chunk_text
-from .config import settings
 from .parsing import extract_pages
 
 log = logging.getLogger(__name__)
@@ -34,7 +37,7 @@ async def ingest_document(document_id: UUID, path: Path) -> None:
                         "VALUES (%s, %s, %s, %s, %s::vector)",
                         [
                             (document_id, idx, page, text, db.vector_literal(emb))
-                            for idx, ((page, text), emb) in enumerate(zip(rows, embeddings))
+                            for idx, ((page, text), emb) in enumerate(zip(rows, embeddings, strict=True))
                         ],
                     )
                 await conn.execute(
@@ -49,3 +52,11 @@ async def ingest_document(document_id: UUID, path: Path) -> None:
             "UPDATE documents SET status = 'failed', error = %s WHERE id = %s",
             (str(exc)[:500], document_id),
         )
+
+
+async def fail_interrupted() -> int:
+    """Açılışta çağrılır: yeniden başlatma sırasında yarıda kalan işler sonsuza kadar "processing" görünmesin."""
+    return await db.execute(
+        "UPDATE documents SET status = 'failed', error = %s WHERE status = 'processing'",
+        ("Sunucu yeniden başlatıldığı için işlem yarıda kaldı. Belgeyi tekrar yükleyin.",),
+    )

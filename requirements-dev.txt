@@ -1,0 +1,3 @@
+# Geliştirme bağımlılıkları (imaja kurulmaz): birim testleri ve lint.
+pytest>=8,<10
+ruff>=0.8,<1

@@ -1,0 +1,20 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+# E/W: biçim, F: pyflakes, I: import sırası, B: bugbear, UP: güncel sözdizimi, BLE: kör except.
+select = ["E", "W", "F", "I", "B", "UP", "BLE"]
+# B008: FastAPI'de varsayılan değer olarak File(...), Query(...) çağırmak olağandır.
+ignore = ["B008"]
+
+[tool.ruff.lint.per-file-ignores]
+# Smoke testi tek dosyalık bir betiktir; uzun kontrol satırları bilerek bölünmedi.
+"tests/smoke.py" = ["E501"]
+"tests/make_fixtures.py" = ["E501"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+pythonpath = ["."]
+addopts = "-q"
+filterwarnings = ["ignore::DeprecationWarning"]

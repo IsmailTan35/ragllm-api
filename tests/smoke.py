@@ -55,8 +55,8 @@ async def wait_ready(client: httpx.AsyncClient, document_id: str, timeout: float
         await asyncio.sleep(0.2)
 
 
-async def search(client: httpx.AsyncClient, query: str, top_k: int | None = None) -> list[dict]:
-    body = {"query": query} | ({"top_k": top_k} if top_k else {})
+async def search(client: httpx.AsyncClient, query: str, top_k: int | None = None, **extra) -> list[dict]:
+    body = {"query": query} | ({"top_k": top_k} if top_k else {}) | extra
     r = await client.post("/api/search", json=body)
     r.raise_for_status()
     return r.json()
@@ -69,11 +69,14 @@ def rank_of(hits: list[dict], filename: str, needle: str | None = None) -> int |
     return None
 
 
-async def chat(client: httpx.AsyncClient, message: str, conversation_id: str | None = None) -> dict:
+async def chat(client: httpx.AsyncClient, message: str, conversation_id: str | None = None,
+               options: dict | None = None) -> dict:
     """NDJSON akışını okur; olay sırasını, cevabı ve gecikmeleri döndürür."""
     body = {"message": message} | ({"conversation_id": conversation_id} if conversation_id else {})
+    if options:
+        body["options"] = options
     out = {"types": [], "answer": "", "sources": [], "query": None, "conversation_id": None,
-           "error": None, "t_sources": None, "t_first_token": None, "tokens": 0}
+           "error": None, "t_sources": None, "t_first_token": None, "tokens": 0, "trace_id": None, "done": None}
     start = time.monotonic()
     async with client.stream("POST", "/api/chat", json=body) as r:
         out["status"] = r.status_code
@@ -97,6 +100,8 @@ async def chat(client: httpx.AsyncClient, message: str, conversation_id: str | N
                 out["tokens"] += 1
             elif kind == "error":
                 out["error"] = event["message"]
+            elif kind == "done":
+                out["done"], out["trace_id"] = event, event.get("trace_id")
     out["t_total"] = time.monotonic() - start
     return out
 
@@ -152,8 +157,13 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     r = await upload(client, "desteklenmeyen.xyz")
     check("desteklenmeyen uzantı 400", r.status_code == 400, f"HTTP {r.status_code} {r.text[:120]}")
 
+    # Sıra ve cevap beklentileri yalnızca bu testin yüklediği belgeler üzerinde sınanır (document_ids):
+    # veritabanında başka belgeler (ör. eval/docs) yüklüyken de beklentiler aynı kalır. Filtresiz arama
+    # ayrıca sınanır: benzersiz kodlu sorgular, durak kelime sorguları ve "4b" bölümü.
+    corpus = list(ids.values())
+
     if "kargo-taranmis.pdf" in ids:
-        hits = await search(client, "kargo ücretsiz 750 lira", 3)
+        hits = await search(client, "kargo ücretsiz 750 lira", 3, document_ids=corpus)
         ocr_hit = next((h for h in hits if h["filename"] == "kargo-taranmis.pdf"), None)
         text = ocr_hit["content"] if ocr_hit else ""
         check("OCR metni Türkçe karakterleri doğru okumuş", all(w in text for w in ["Siparişler", "ücretsizdir", "İstanbul"]),
@@ -173,7 +183,7 @@ async def main_phase(client: httpx.AsyncClient) -> None:
         ("EN çekim: 'backups retained' ~ 'backup/retain'", "retaining backups", "server-maintenance.pdf", "retained", 2, True),
     ]
     for label, query, filename, needle, worst, need_kw in cases:
-        hits = await search(client, query)
+        hits = await search(client, query, document_ids=corpus)
         rank = rank_of(hits, filename, needle)
         hit = hits[rank - 1] if rank else {}
         ok = rank is not None and rank <= worst
@@ -198,8 +208,36 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     r = await client.post("/api/search", json={"query": ""})
     check("boş sorgu 422", r.status_code == 422, f"HTTP {r.status_code}")
 
+    section("4b) Arama modu ve belge filtresi")
+    default_hits = await search(client, "ERR-7Q42")
+    hybrid_hits = await search(client, "ERR-7Q42", mode="hybrid")
+    check("mode verilmezse hibrit", [h["id"] for h in default_hits] == [h["id"] for h in hybrid_hits] and bool(default_hits))
+    hits = await search(client, "ERR-7Q42", mode="keyword")
+    check("keyword modu: birebir kod 1. sırada, vector_rank boş",
+          rank_of(hits, "server-maintenance.pdf", "ERR-7Q42") == 1
+          and all(h["vector_rank"] is None and h["keyword_rank"] is not None for h in hits),
+          f"{len(hits)} sonuç, ilk={hits[0]['filename'] if hits else None}")
+    hits = await search(client, "How often is the data saved to a safe copy?", mode="vector", document_ids=corpus)
+    check("vector modu: anlamsal soru ilk 3'te, keyword_rank boş, sıra vector_rank ile aynı",
+          (rank_of(hits, "server-maintenance.pdf", "backup") or 99) <= 3
+          and all(h["keyword_rank"] is None for h in hits)
+          and [h["vector_rank"] for h in hits] == list(range(1, len(hits) + 1)),
+          f"sıra={rank_of(hits, 'server-maintenance.pdf', 'backup')} vector_rank={[h['vector_rank'] for h in hits]}")
+    check("vector_score ve keyword_score alanları", bool(hits) and all(0 < h["vector_score"] <= 1 and h["keyword_score"] is None for h in hits))
+    r = await client.post("/api/search", json={"query": "x", "mode": "fuzzy"})
+    check("geçersiz mod 422", r.status_code == 422, f"HTTP {r.status_code}")
+    only = ids["izin-politikasi.md"]
+    for mode in ("hybrid", "vector", "keyword"):
+        hits = await search(client, "ERR-7Q42 backup izin", 50, mode=mode, document_ids=[only])
+        check(f"document_ids filtresi ({mode}): yalnızca seçilen belge",
+              bool(hits) and all(h["document_id"] == only for h in hits),
+              f"{len(hits)} sonuç, belgeler={sorted({h['filename'] for h in hits})}")
+    hits = await search(client, "ERR-7Q42", document_ids=[])
+    check("boş document_ids: sonuç yok", hits == [])
+
     section("5) Sohbet")
-    c1 = await chat(client, "İade talebi nasıl oluşturulur?")
+    scoped = {"document_ids": corpus}
+    c1 = await chat(client, "İade talebi nasıl oluşturulur?", options=scoped)
     show_chat("soru 1", c1)
     conversation_id = c1["conversation_id"]
     check("NDJSON sırası meta, sources, token..., done",
@@ -212,7 +250,7 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     check("cevap [n] biçiminde kaynak gösteriyor ve kaynak doğru belge",
           bool(cited) and "iade-proseduru.docx" in cited_files, f"atıflar={sorted(set(cited))} dosyalar={sorted(cited_files)}")
 
-    c2 = await chat(client, "peki o ne kadar sürüyor?", conversation_id)
+    c2 = await chat(client, "peki o ne kadar sürüyor?", conversation_id, options=scoped)
     show_chat("takip sorusu", c2)
     check("takip sorusu aynı sohbette", c2["conversation_id"] == conversation_id)
     check("takip sorusu bağımsız sorguya çevrildi (iade geçiyor)", "iade" in (c2["query"] or "").lower(), c2["query"] or "")
@@ -225,7 +263,7 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     unknown = re.search(r"bulunm[ıau]|yer alm[ıa]|bilgi yok|bilmiyorum|mevcut değil|belirtilm|içermiyor", c3["answer"], re.I)
     check("belgede olmayan soruda model bilmediğini söylüyor", bool(unknown) and c3["error"] is None)
 
-    c4 = await chat(client, "What should I do when I see ERR-7Q42?")
+    c4 = await chat(client, "What should I do when I see ERR-7Q42?", options=scoped)
     show_chat("İngilizce soru", c4)
     check("İngilizce soru: resync_standby.sh ve atıf", "resync_standby" in c4["answer"] and bool(re.search(r"\[\d+\]", c4["answer"])))
     check("İngilizce soruya İngilizce cevap", bool(re.search(r"\b(the|run|script)\b", c4["answer"])) and not re.search(r"[ğışĞİŞ]", c4["answer"]))
@@ -241,6 +279,61 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     r = await client.post("/api/chat", json={"message": "x", "conversation_id": "00000000-0000-0000-0000-000000000000"})
     check("olmayan sohbet 404", r.status_code == 404, f"HTTP {r.status_code}")
 
+    section("5b) İzleme (trace) ve sohbet seçenekleri")
+    check("done olayı trace_id taşıyor", all(c["trace_id"] for c in (c1, c2, c3, c4)), f"{c1['done']}")
+    t1 = (await client.get(f"/api/traces/{c1['trace_id']}")).json()
+    timing_keys = {"embed_ms", "search_ms", "first_token_ms", "llm_ms", "total_ms"}
+    check("iz: soru, sohbet, model, cevap mesajı",
+          t1.get("question") == "İade talebi nasıl oluşturulur?" and t1.get("conversation_id") == conversation_id
+          and t1.get("model") == health["llm_model"] and t1.get("message_id") == conv["messages"][1]["id"]
+          and t1.get("error") is None,
+          f"model={t1.get('model')} message_id={t1.get('message_id')}")
+    check("iz: aşama süreleri (ilk soruda yeniden yazma yok)",
+          set(t1.get("timings", {})) == timing_keys and all(v >= 0 for v in t1["timings"].values())
+          and t1["timings"]["first_token_ms"] <= t1["timings"]["llm_ms"] <= t1["timings"]["total_ms"],
+          f"{t1.get('timings')}")
+    check("iz: parçalar kaynaklarla aynı sırada, sıra ve puanlarıyla",
+          [(h["n"], h["document_id"], h["chunk_id"]) for h in t1.get("hits", [])]
+          == [(s["n"], s["document_id"], s["chunk_id"]) for s in c1["sources"]]
+          and all({"vector_rank", "keyword_rank", "vector_score", "keyword_score", "score", "filename", "page"} <= set(h) for h in t1["hits"])
+          and all("content" not in h for h in t1["hits"]),
+          f"{len(t1.get('hits', []))} parça")
+    check("iz: istekte verilen seçenekler", t1.get("options", {}).get("document_ids") == corpus, f"{t1.get('options')}")
+    t3 = (await client.get(f"/api/traces/{c3['trace_id']}")).json()
+    check("iz: seçenek verilmeyen istekte varsayılanlar", t3.get("options", {}).get("mode") == "hybrid" and t3["options"].get("top_k") == len(c3["sources"])
+          and t3["options"].get("rerank") is False and t3["options"].get("document_ids") is None, f"{t3.get('options')}")
+    t2 = (await client.get(f"/api/traces/{c2['trace_id']}")).json()
+    check("iz: takip sorusunda yeniden yazılmış sorgu ve rewrite_ms",
+          t2.get("rewritten_query") == c2["query"] != t2.get("question") and t2.get("timings", {}).get("rewrite_ms", 0) > 0,
+          f"{t2.get('rewritten_query')!r} rewrite_ms={t2.get('timings', {}).get('rewrite_ms')}")
+
+    c5 = await chat(client, "Yıllık izin kaç gündür?", options={"mode": "vector", "top_k": 2, "document_ids": [ids["izin-politikasi.md"]]})
+    show_chat("seçenekli soru", c5)
+    t5 = (await client.get(f"/api/traces/{c5['trace_id']}")).json()
+    check("sohbet seçenekleri: vector, top_k=2, yalnızca seçilen belge",
+          c5["error"] is None and 1 <= len(c5["sources"]) <= 2
+          and all(s["filename"] == "izin-politikasi.md" for s in c5["sources"])
+          and all(h["keyword_rank"] is None for h in t5.get("hits", []))
+          and t5.get("options", {}).get("mode") == "vector" and t5["options"].get("document_ids") == [ids["izin-politikasi.md"]],
+          f"kaynaklar={[s['filename'] for s in c5['sources']]} seçenekler={t5.get('options')}")
+    r = await client.post("/api/chat", json={"message": "x", "options": {"mode": "fuzzy"}})
+    check("geçersiz sohbet seçeneği 422", r.status_code == 422, f"HTTP {r.status_code}")
+
+    page = (await client.get("/api/traces", params={"limit": 2})).json()
+    mine = (await client.get("/api/traces", params={"conversation_id": conversation_id, "limit": 100})).json()
+    check("iz listesi: sayfalı, yeniden eskiye, parçasız",
+          len(page.get("items", [])) == 2 and page["total"] >= 5 and page["limit"] == 2 and page["offset"] == 0
+          and page["items"][0]["created_at"] >= page["items"][1]["created_at"]
+          and "hits" not in page["items"][0] and "hit_count" in page["items"][0],
+          f"toplam={page.get('total')} ilk={page.get('items', [{}])[0].get('question')!r}")
+    page2 = (await client.get("/api/traces", params={"limit": 2, "offset": 2})).json()
+    check("iz listesi: ikinci sayfa farklı kayıtlar",
+          not {t["id"] for t in page2.get("items", [])} & {t["id"] for t in page["items"]} and len(page2.get("items", [])) == 2)
+    check("iz listesi: sohbete göre süzme", [t["id"] for t in mine.get("items", [])] == [c2["trace_id"], c1["trace_id"]] and mine["total"] == 2
+          and mine["items"][1]["hit_count"] == len(c1["sources"]))
+    r = await client.get("/api/traces/00000000-0000-0000-0000-000000000000")
+    check("olmayan iz 404", r.status_code == 404, f"HTTP {r.status_code}")
+
     section("6) Silme")
     doc_id = ids["server-maintenance.pdf"]
     before = await db_count("SELECT count(*) FROM chunks WHERE document_id = %s", (doc_id,))
@@ -252,14 +345,16 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     r = await client.delete(f"/api/documents/{doc_id}")
     check("silinmiş belgeyi tekrar silmek 404", r.status_code == 404, f"HTTP {r.status_code}")
 
-    for extra in (c3, c4):
+    for extra in (c3, c4, c5):
         cid = extra["conversation_id"]
         before = await db_count("SELECT count(*) FROM messages WHERE conversation_id = %s", (cid,))
         r = await client.delete(f"/api/conversations/{cid}")
         after = await db_count("SELECT count(*) FROM messages WHERE conversation_id = %s", (cid,))
         gone = (await client.get(f"/api/conversations/{cid}")).status_code
-        check("sohbet silinince mesajları da siliniyor", r.status_code == 204 and before == 2 and after == 0 and gone == 404,
-              f"HTTP {r.status_code}, mesaj {before} → {after}, GET sonrası {gone}")
+        trace_gone = (await client.get(f"/api/traces/{extra['trace_id']}")).status_code
+        check("sohbet silinince mesajları ve izleri de siliniyor",
+              r.status_code == 204 and before == 2 and after == 0 and gone == 404 and trace_gone == 404,
+              f"HTTP {r.status_code}, mesaj {before} → {after}, GET sonrası {gone}, iz {trace_gone}")
 
     # 7. madde için geride bırakılanlar
     remaining = {n: i for n, i in ids.items() if n != "server-maintenance.pdf"}
@@ -276,8 +371,11 @@ async def persist_phase(client: httpx.AsyncClient) -> None:
     check("belgeler duruyor ve ready", all(s == "ready" for s in alive), f"{len(alive)} belge: {alive}")
     chunks = await db_count("SELECT count(*) FROM chunks WHERE document_id = ANY(%s::uuid[])", (list(state["documents"].values()),))
     check("parçalar duruyor", chunks == state["chunks"] > 0, f"{state['chunks']} → {chunks}")
-    hits = await search(client, "RMA-4471")
+    hits = await search(client, "RMA-4471", document_ids=list(state["documents"].values()))
     check("arama yeniden başlatma sonrası çalışıyor", rank_of(hits, "iade-proseduru.docx", "RMA-4471") == 1)
+    hits = await search(client, "RMA-4471 numaralı iade formu", mode="keyword")
+    check("filtresiz arama da test belgesini buluyor", rank_of(hits, "iade-proseduru.docx", "RMA-4471") == 1,
+          f"ilk={hits[0]['filename'] if hits else None}")
     conv = await client.get(f"/api/conversations/{state['conversation_id']}")
     count = len(conv.json().get("messages", [])) if conv.status_code == 200 else 0
     check("sohbet ve mesajları duruyor", count == state["messages"], f"{state['messages']} → {count} mesaj")

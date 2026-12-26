@@ -2,12 +2,12 @@
 
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import pymupdf
 import pytesseract
 from docx import Document
 from PIL import Image
 
-from .config import settings
+from ..config import settings
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp"}
 TEXT_EXTENSIONS = {".txt", ".md", ".markdown"}
@@ -27,11 +27,11 @@ def _ocr(image: Image.Image) -> str:
 def _pdf(path: Path) -> tuple[Pages, bool]:
     pages: Pages = []
     used_ocr = False
-    with fitz.open(path) as doc:
+    with pymupdf.open(path) as doc:
         for number, page in enumerate(doc, start=1):
             text = page.get_text("text")
             if len(text.strip()) < MIN_TEXT_CHARS:
-                pix = page.get_pixmap(dpi=OCR_DPI, colorspace=fitz.csRGB, alpha=False)
+                pix = page.get_pixmap(dpi=OCR_DPI, colorspace=pymupdf.csRGB, alpha=False)
                 image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                 ocr_text = _ocr(image)
                 if len(ocr_text.strip()) > len(text.strip()):

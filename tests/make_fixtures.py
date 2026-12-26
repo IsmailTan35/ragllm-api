@@ -5,7 +5,7 @@
 
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import pymupdf
 from docx import Document
 
 OUT = Path(__file__).parent / "fixtures"
@@ -80,12 +80,12 @@ doc.save(OUT / "iade-proseduru.docx")
 
 # ------------------------------------------------------------------ PDF yardımcıları
 CSS = "body { font-family: sans-serif; font-size: 12pt; line-height: 1.4; } h1 { font-size: 18pt; }"
-A4 = fitz.paper_rect("a4")
+A4 = pymupdf.paper_rect("a4")
 BOX = A4 + (56, 56, -56, -56)
 
 
-def html_pdf(pages: list[str]) -> fitz.Document:
-    pdf = fitz.open()
+def html_pdf(pages: list[str]) -> pymupdf.Document:
+    pdf = pymupdf.open()
     for html in pages:
         page = pdf.new_page(width=A4.width, height=A4.height)
         spare, _ = page.insert_htmlbox(BOX, html, css=CSS)
@@ -132,9 +132,9 @@ siparişlerde 59 lira kargo bedeli alınır.</p>
 bulunamayan alıcının paketi şubede yedi gün bekletilir, ardından göndericiye geri döner.</p>""",
 ]
 scan_src = html_pdf(SCAN_PAGES)
-scan = fitz.open()
+scan = pymupdf.open()
 for src_page in scan_src:
-    pix = src_page.get_pixmap(dpi=200, colorspace=fitz.csGRAY, alpha=False)
+    pix = src_page.get_pixmap(dpi=200, colorspace=pymupdf.csGRAY, alpha=False)
     page = scan.new_page(width=A4.width, height=A4.height)
     page.insert_image(A4, stream=pix.tobytes("png"))
 scan.save(OUT / "kargo-taranmis.pdf")
@@ -144,11 +144,11 @@ scan.save(OUT / "kargo-taranmis.pdf")
 
 # ------------------------------------------------------------------ özet
 for name in ["server-maintenance.pdf", "kargo-taranmis.pdf"]:
-    with fitz.open(OUT / name) as pdf:
+    with pymupdf.open(OUT / name) as pdf:
         chars = [len(p.get_text("text").strip()) for p in pdf]
         images = [len(p.get_images()) for p in pdf]
     print(f"{name}: sayfa başına metin karakteri={chars}, görsel={images}")
-with fitz.open(OUT / "server-maintenance.pdf") as pdf:
+with pymupdf.open(OUT / "server-maintenance.pdf") as pdf:
     assert "ERR-7Q42" in pdf[1].get_text("text")
 for f in sorted(OUT.iterdir()):
     print(f"{f.name:28} {f.stat().st_size:>8} bayt")

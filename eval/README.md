@@ -49,17 +49,19 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval
 ```
 
-Farklı bir K ile ölçmek için servisi yeniden başlatmaya gerek yoktur:
+Farklı bir K ya da arama modu (`hybrid`, `vector`, `keyword`) ile ölçmek için servisi yeniden başlatmaya gerek yoktur:
 
 ```powershell
-Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T -e TOP_K=1 backend python -m scripts.eval
+Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval --mode vector --top-k 1
 ```
+
+`--top-k` verilmezse `TOP_K` ayarı, `--mode` verilmezse `hybrid` kullanılır. Üç modun ölçülmüş sonuçları kök `README.md` içinde, "Denenecekler" bölümünün 3. maddesindedir.
 
 ## Çıktı nasıl okunur
 
 Her soru için doğru belgeden gelen ilk parçanın sırası (`sıra 2` gibi) veya `BULUNAMADI` yazılır. Sonda iki özet değer vardır.
 
-**İsabet@K:** Doğru belgenin ilk K parça arasında en az bir kez göründüğü soruların oranı. K, `TOP_K` değeridir (varsayılan 6). "Modele verilen bağlamda doğru belge var mı?" sorusuna yanıt verir.
+**İsabet@K:** Doğru belgenin ilk K parça arasında en az bir kez göründüğü soruların oranı. K, `--top-k` değeridir (verilmezse `TOP_K`, varsayılan 6). "Modele verilen bağlamda doğru belge var mı?" sorusuna yanıt verir.
 
 **MRR (Mean Reciprocal Rank):** Her soru için `1 / sıra` hesaplanır (1. sıra = 1, 2. sıra = 0,5, 4. sıra = 0,25, bulunamadı = 0) ve ortalaması alınır. Doğru belgenin ne kadar yukarıda geldiğini gösterir; 1'e yakın olması iyidir. İsabet@K aynı kalırken MRR yükseliyorsa sıralama iyileşmiştir.
 
@@ -67,8 +69,8 @@ Her soru için doğru belgeden gelen ilk parçanın sırası (`sıra 2` gibi) ve
 
 - Ölçüm **belge** düzeyindedir. Doğru belgeden yanlış parça gelse de isabet sayılır.
 - LLM'in cevabı ölçülmez, yalnızca arama ölçülür.
-- Sorgu yeniden yazma devreye girmez; betik soruyu doğrudan `retrieval.search` işlevine verir.
-- Küme küçüktür: 10 belge ve K=6 ile İsabet@6'nın tavana yakın çıkması beklenir. Ayarları karşılaştırırken `TOP_K=1` veya `TOP_K=3` ve MRR daha ayırt edicidir.
+- Sorgu yeniden yazma devreye girmez; betik soruyu sohbetle aynı arama aşamalarına (`app.rag.pipeline.search`) verir, LLM çağrılmaz.
+- Küme küçüktür: 10 belge ve K=6 ile İsabet@6'nın tavana yakın çıkması beklenir. Ayarları karşılaştırırken `--top-k 1` veya `--top-k 3` ve MRR daha ayırt edicidir.
 - 30 soruda tek bir soru yaklaşık 3,3 puan eder. Küçük farklardan sonuç çıkarmayın.
 
 ## Soru ekleme

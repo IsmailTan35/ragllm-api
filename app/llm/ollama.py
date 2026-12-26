@@ -1,9 +1,11 @@
+"""Ollama istemcisi: embedding, sohbet (tek parça ve akış) ve model durumu."""
+
 import json
 from collections.abc import AsyncIterator
 
 import httpx
 
-from .config import settings
+from ..config import settings
 
 
 class OllamaError(RuntimeError):
@@ -46,24 +48,26 @@ async def embed(texts: list[str]) -> list[list[float]]:
     return out
 
 
-def _chat_payload(messages: list[dict], stream: bool, temperature: float) -> dict:
+def _chat_payload(messages: list[dict], stream: bool, temperature: float, model: str | None) -> dict:
     return {
-        "model": settings.llm_model,
+        "model": model or settings.llm_model,
         "messages": messages,
         "stream": stream,
         "options": {"temperature": temperature, "num_ctx": settings.llm_num_ctx},
     }
 
 
-async def chat(messages: list[dict], temperature: float = 0.0) -> str:
-    r = await client.post("/api/chat", json=_chat_payload(messages, False, temperature))
+async def chat(messages: list[dict], temperature: float = 0.0, model: str | None = None) -> str:
+    r = await client.post("/api/chat", json=_chat_payload(messages, False, temperature, model))
     if r.status_code != 200:
         _raise(r, r.text)
     return r.json()["message"]["content"]
 
 
-async def chat_stream(messages: list[dict], temperature: float = 0.2) -> AsyncIterator[str]:
-    payload = _chat_payload(messages, True, temperature)
+async def chat_stream(
+    messages: list[dict], temperature: float = 0.2, model: str | None = None
+) -> AsyncIterator[str]:
+    payload = _chat_payload(messages, True, temperature, model)
     async with client.stream("POST", "/api/chat", json=payload) as r:
         if r.status_code != 200:
             _raise(r, await r.aread())

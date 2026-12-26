@@ -1,4 +1,9 @@
-from pathlib import Path
+"""Bağlantı havuzu ve küçük sorgu yardımcıları.
+
+`init()` yalnızca havuzu açar. Şema değişiklikleri `app.migrate` içindedir ve API açılışında
+(`app.main`) uygulanır; betikler (`scripts/`) havuzu açıp doğrudan sorgu atabilir.
+"""
+
 from typing import Any
 
 from psycopg.rows import dict_row
@@ -19,16 +24,6 @@ async def init() -> None:
         kwargs={"row_factory": dict_row},
     )
     await pool.open(wait=True, timeout=60)
-
-    schema = (Path(__file__).parent / "schema.sql").read_text(encoding="utf-8")
-    schema = schema.replace("__EMBED_DIM__", str(settings.embed_dim))
-    async with pool.connection() as conn:
-        await conn.execute(schema)
-        # Yeniden başlatma sırasında yarıda kalan işler sonsuza kadar "processing" görünmesin.
-        await conn.execute(
-            "UPDATE documents SET status = 'failed', error = %s WHERE status = 'processing'",
-            ("Sunucu yeniden başlatıldığı için işlem yarıda kaldı. Belgeyi tekrar yükleyin.",),
-        )
 
 
 async def close() -> None:
