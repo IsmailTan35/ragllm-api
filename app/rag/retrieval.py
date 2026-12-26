@@ -40,7 +40,8 @@ KEYWORD_WEIGHT = 0.3
 # sorularda (içinde kod geçse bile) normal ağırlıklar geçerlidir.
 CODE_KEYWORD_WEIGHT = 1.5
 CODE_QUERY_MAX_WORDS = 3
-_CODE_TOKEN = re.compile(r"(?=\w*\d)(?=\w*[^\W\d_])[\w]+(?:[-_./]\w+)*|[^\W\d_]+[-_]\d+\w*|\d+[-_][^\W\d_]\w*")
+# Kod: harf ve rakamı birlikte içeren, yalnızca harf/rakam ve - _ . / ayraçlarından oluşan kelime.
+_CODE_TOKEN = re.compile(r"(?=.*\d)(?=.*[^\W\d_])[\w./-]+")
 
 
 def is_code_query(text: str) -> bool:

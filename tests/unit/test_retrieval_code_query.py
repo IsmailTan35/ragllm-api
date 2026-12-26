@@ -8,7 +8,10 @@ from app.rag.retrieval import RankedList, fuse, is_code_query
 
 @pytest.mark.parametrize(
     "text",
-    ["RMA-4471", "ERR-7Q42", "XR2040", "xr-2040 pil", "v2.3.1 sürüm notları", "GW_500", "«RMA-4471»"],
+    [
+        "RMA-4471", "ERR-7Q42", "XR2040", "xr-2040 pil", "v2.3.1 sürüm notları", "GW_500", "«RMA-4471»",
+        "MK-XR2040-G hangi renk?", "MK-DIN35", "MK-SEC-2026-014",
+    ],
 )
 def test_short_code_like_queries_are_detected(text):
     assert is_code_query(text)

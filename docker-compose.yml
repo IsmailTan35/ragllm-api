@@ -76,6 +76,11 @@ services:
       RERANK: ${RERANK:-false}
       QDRANT_URL: http://qdrant:6333
       VECTOR_STORE: ${VECTOR_STORE:-pgvector}
+      # İsteğe bağlı ince ayarlar (.env içinde verilirse geçerli olur).
+      INGEST_CONCURRENCY: ${INGEST_CONCURRENCY:-2}
+      URL_FETCH_TIMEOUT: ${URL_FETCH_TIMEOUT:-20}
+      URL_MAX_MB: ${URL_MAX_MB:-10}
+      GPU_VRAM_GB: ${GPU_VRAM_GB:-12}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
