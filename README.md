@@ -10,7 +10,7 @@ This repository holds the backend, `docker-compose.yml` and the evaluation set. 
 
 Contents: [Quick start](#quick-start) · [Architecture](#architecture) · [Features](#features) · [Measured results](#measured-results) · [Tests](#tests) · [Changing models](#changing-models) · [Troubleshooting](#troubleshooting) · [Extending the project](#extending-the-project) · [Further documentation](#further-documentation)
 
-> The interface, API error messages, the evaluation set and the documents under `docs/` are in Turkish. The system is built for Turkish and English content.
+> The interface, API error messages and most of the evaluation set are in Turkish; code, comments and documentation are in English. The system is built for Turkish and English content.
 
 ## Quick start
 
@@ -78,7 +78,7 @@ In the result, `vector_rank` and `keyword_rank` show which search each chunk cam
 
 ## Architecture
 
-Diagrams, the data model and design decisions are in [docs/architecture.md](docs/architecture.md) (Turkish).
+Diagrams, the data model and design decisions are in [docs/architecture.md](docs/architecture.md).
 
 | Service | Role | Address |
 |---|---|---|
@@ -302,7 +302,7 @@ The judge (`gemma3:4b`) was checked against 71 labelled examples: 59 real answer
 | Correctness (correct / not correct) | 96% | 0.92 |
 | Faithfulness to the context | 71% | 0.40 |
 
-The faithfulness decision should not be trusted: the judge accepted 5 of 16 answers with a wrong number as supported, and rejected 7 plain "not in the documents" answers. The labels were assigned by the model that maintains this project, not by a person, and the judge's verdict was visible while labelling correctness, which may inflate the 96%. Details: [docs/evaluation-baseline.md](docs/evaluation-baseline.md#hakem-güvenilirliği).
+The faithfulness decision should not be trusted: the judge accepted 5 of 16 answers with a wrong number as supported, and rejected 7 plain "not in the documents" answers. The labels were assigned by the model that maintains this project, not by a person, and the judge's verdict was visible while labelling correctness, which may inflate the 96%. Details: [docs/evaluation-baseline.md](docs/evaluation-baseline.md#judge-reliability).
 
 ### Retrieval experiments
 
@@ -503,8 +503,6 @@ Number ranges are reserved per area to avoid clashes. If two files use the same 
 Measure every new feature before and after with the evaluation script and record the result under `docs/`. After a change, `tests\unit.ps1` and `tests\smoke.ps1` must pass.
 
 ## Further documentation
-
-These documents are in Turkish.
 
 - [docs/architecture.md](docs/architecture.md): architecture, data model, design decisions
 - [docs/api/](docs/api/): endpoint reference for ingestion, retrieval, chat and evaluation

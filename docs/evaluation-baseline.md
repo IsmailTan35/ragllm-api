@@ -1,185 +1,185 @@
-# Değerlendirme taban çizgisi
+# Evaluation baseline
 
-Ölçüm tarihi: 26 Aralık 2026. Tanımlar için bkz. [eval/README.md](../eval/README.md). Ham raporlar: [evaluation-runs/baseline-60.md](evaluation-runs/baseline-60.md) (soru soru sonuçlar ve cevaplar) ve [evaluation-runs/grid-mode-topk.md](evaluation-runs/grid-mode-topk.md).
+Measurement date: 26 December 2026. For definitions see [eval/README.md](../eval/README.md). Raw reports: [evaluation-runs/baseline-60.md](evaluation-runs/baseline-60.md) (per-question results and answers) and [evaluation-runs/grid-mode-topk.md](evaluation-runs/grid-mode-topk.md).
 
-Ortam: 10 belge, 30 parça (`CHUNK_SIZE=1200`), embedding `bge-m3`, cevap ve hakem modeli `gemma3:4b`, RTX 4070 Ti. Arama `--scope` ile 10 değerlendirme belgesiyle sınırlıdır. Her satır **tek çalıştırmadır**; tekrar edilip dağılımı ölçülmedi, bu yüzden 1–2 soruluk farklar gürültü sayılmalıdır.
+Environment: 10 documents, 30 chunks (`CHUNK_SIZE=1200`), embedding `bge-m3`, answer and judge model `gemma3:4b`, RTX 4070 Ti. Retrieval is restricted to the 10 evaluation documents with `--scope`. Each row is a **single run**; runs were not repeated to measure their spread, so differences of 1–2 questions should be treated as noise.
 
-## Özet
+## Summary
 
-- **Hakemin doğruluk kararı insan etiketiyle %96 uyumlu, sadakat kararı güvenilmez** (kappa 0,40); ayrıntı aşağıda.
-- **Daha büyük cevap modeliyle doğruluk %75'ten %93–95'e çıkıyor** (`bonsai-2:9b`, `qwen3:8b`; aynı arama, tek çalıştırma). Ayrıntı: "Cevap modeli karşılaştırması".
-- **Arama güçlü, darboğaz cevap modeli.** Doğru belge 52 sorunun 52'sinde ilk 3 parçada; cevap ise cevaplanabilir 52 sorunun 39'unda doğru (%75).
-- Bağlam cevabı içerdiği halde cevabın yanlış olduğu soru: **10 / 49**.
-- Atıflar zayıf: cevapların %88'i kaynak gösteriyor ama atıf yalnızca %58'inde doğru parçayı işaret ediyor.
-- Hibrit arama artık vektörden kötü değil (dalga 0'da kötüydü), ama farkı da 1 soru.
+- **The judge's correctness verdict agrees with the human label 96% of the time; its faithfulness verdict is unreliable** (kappa 0.40); details below.
+- **With a larger answer model, accuracy rises from 75% to 93–95%** (`bonsai-2:9b`, `qwen3:8b`; same retrieval, single run). Details: "Answer model comparison".
+- **Retrieval is strong; the bottleneck is the answer model.** The correct document is in the top 3 chunks for 52 of 52 questions; the answer is correct for 39 of the 52 answerable questions (75%).
+- Questions where the context contained the answer but the answer was wrong: **10 / 49**.
+- Citations are weak: 88% of the answers cite a source, but the citation points to the correct chunk in only 58%.
+- Hybrid retrieval is no longer worse than vector (it was in wave 0), but the difference is only 1 question.
 
-## Arama (60 soruluk küme; beklenen belgesi olan 52 soru)
+## Retrieval (60-question set; 52 questions with an expected document)
 
-Varsayılan yapılandırma: `mode=hybrid`, `top_k=6`, `rrf_k=2`, ağırlık 1,0 / 0,3, `rerank=false`.
+Default configuration: `mode=hybrid`, `top_k=6`, `rrf_k=2`, weights 1.0 / 0.3, `rerank=false`.
 
-| Metrik | Değer |
+| Metric | Value |
 |---|---|
-| İsabet@1 | 50/52 (%96) |
-| İsabet@3 | 52/52 (%100) |
-| İsabet@6 | 52/52 (%100) |
-| MRR | 0,981 |
-| nDCG@6 (belge) | 0,986 |
-| Recall@6 (beklenen belgeler) | 1,000 |
-| Cevabı içeren **parça** ilk 6'da | 49/52 (%94) |
+| Hit@1 | 50/52 (96%) |
+| Hit@3 | 52/52 (100%) |
+| Hit@6 | 52/52 (100%) |
+| MRR | 0.981 |
+| nDCG@6 (document) | 0.986 |
+| Recall@6 (expected documents) | 1.000 |
+| **Chunk** containing the answer is in the top 6 | 49/52 (94%) |
 
-### Mod × top_k
+### Mode × top_k
 
-| Mod | top_k | İsabet@1 | İsabet@K | MRR | Cevabı içeren parça bağlamda |
+| Mode | top_k | Hit@1 | Hit@K | MRR | Chunk containing the answer is in the context |
 |---|---|---|---|---|---|
-| hybrid | 3 | 50/52 | 52/52 | 0,981 | 47/52 (%90) |
-| hybrid | 6 | 50/52 | 52/52 | 0,981 | 49/52 (%94) |
-| hybrid | 12 | 50/52 | 52/52 | 0,981 | 52/52 (%100) |
-| vector | 3 | 49/52 | 52/52 | 0,971 | 47/52 (%90) |
-| vector | 6 | 49/52 | 52/52 | 0,971 | 49/52 (%94) |
-| vector | 12 | 49/52 | 52/52 | 0,971 | 52/52 (%100) |
-| keyword | 3 | 35/52 | 43/52 | 0,734 | 35/52 (%67) |
-| keyword | 6 | 35/52 | 44/52 | 0,739 | 40/52 (%77) |
-| keyword | 12 | 35/52 | 47/52 | 0,745 | 43/52 (%83) |
+| hybrid | 3 | 50/52 | 52/52 | 0.981 | 47/52 (90%) |
+| hybrid | 6 | 50/52 | 52/52 | 0.981 | 49/52 (94%) |
+| hybrid | 12 | 50/52 | 52/52 | 0.981 | 52/52 (100%) |
+| vector | 3 | 49/52 | 52/52 | 0.971 | 47/52 (90%) |
+| vector | 6 | 49/52 | 52/52 | 0.971 | 49/52 (94%) |
+| vector | 12 | 49/52 | 52/52 | 0.971 | 52/52 (100%) |
+| keyword | 3 | 35/52 | 43/52 | 0.734 | 35/52 (67%) |
+| keyword | 6 | 35/52 | 44/52 | 0.739 | 40/52 (77%) |
+| keyword | 12 | 35/52 | 47/52 | 0.745 | 43/52 (83%) |
 
-Okuma:
+Reading:
 
-- Belge düzeyinde isabet `top_k=3`'te bile tam; `top_k`'yı büyütmenin kazancı **parça** düzeyinde: cevabı içeren parça 3'te %90, 12'de %100 bağlama giriyor. Bunun cevap doğruluğuna etkisi ölçülmedi (daha uzun bağlam küçük modeli zorlayabilir).
-- Yalnızca anahtar kelime araması 52 sorunun 5–9'unda belgeyi hiç bulamıyor; diller arası ve farklı kelimelerle sorulan sorular bu modda bulunamaz.
+- Document-level hit is complete even at `top_k=3`; the gain from increasing `top_k` is at the **chunk** level: the chunk containing the answer makes it into the context 90% of the time at 3 and 100% at 12. The effect of this on answer accuracy was not measured (a longer context may strain the small model).
+- Keyword-only retrieval fails to find the document at all for 5–9 of the 52 questions; cross-lingual questions and questions asked in different words cannot be found in this mode.
 
-### Özgün 30 soru (dalga 0 ile karşılaştırma)
+### Original 30 questions (comparison with wave 0)
 
-| Durum | Mod | İsabet@6 | MRR |
+| State | Mode | Hit@6 | MRR |
 |---|---|---|---|
-| Dalga 0 | hybrid (k=60, ağırlık 1:1) | 29/30 | 0,829 |
-| Dalga 0 | vector | 30/30 | 0,950 |
-| Dalga 0 | keyword | 24/30 | 0,700 |
-| Dalga 1 sonu | hybrid (yeni varsayılan) | 30/30 | 0,967 |
-| Dalga 1 sonu | vector | 30/30 | 0,950 |
+| Wave 0 | hybrid (k=60, weights 1:1) | 29/30 | 0.829 |
+| Wave 0 | vector | 30/30 | 0.950 |
+| Wave 0 | keyword | 24/30 | 0.700 |
+| End of wave 1 | hybrid (new default) | 30/30 | 0.967 |
+| End of wave 1 | vector | 30/30 | 0.950 |
 
-Yeni hibrit ağırlıkları bu 30 soruya bakılarak seçildi; aynı sorularda iyi çıkması beklenir. Ayrı tutulan sorularla bağımsız doğrulama için bkz. [retrieval-experiments.md](retrieval-experiments.md).
+The new hybrid weights were chosen by looking at these 30 questions; they are expected to do well on the same questions. For independent validation with held-out questions see [retrieval-experiments.md](retrieval-experiments.md).
 
-## Cevap kalitesi (60 soru, varsayılan yapılandırma)
+## Answer quality (60 questions, default configuration)
 
-| Metrik | Değer |
+| Metric | Value |
 |---|---|
-| Doğruluk (nihai; cevapsız sorular dahil) | 45/60 (%75) |
-| Doğruluk (cevaplanabilir sorular) | 39/52 (%75) |
-| Hakem: doğru | 38/52 (%73) |
-| Hakem: bağlama sadık | 54/60 (%90) |
-| Kural: cevaptaki tüm sayılar bağlamda var | 60/60 (%100) |
-| Kaynak gösterilen cevaplar | 46/52 (%88) |
-| Atıf doğru parçayı gösteriyor | 30/52 (%58) |
-| Cevapsız sorularda çekimser kalma | 6/8 (%75) |
-| Cevaplanabilir soruda yersiz "bilgi yok" | 6/52 (%12) |
-| Cevap dili = soru dili | 58/58 (%100) |
+| Accuracy (final; including unanswerable questions) | 45/60 (75%) |
+| Accuracy (answerable questions) | 39/52 (75%) |
+| Judge: correct | 38/52 (73%) |
+| Judge: faithful to the context | 54/60 (90%) |
+| Rule: all numbers in the answer appear in the context | 60/60 (100%) |
+| Answers that cite a source | 46/52 (88%) |
+| Citation points to the correct chunk | 30/52 (58%) |
+| Abstained on unanswerable questions | 6/8 (75%) |
+| Unwarranted "no information" on an answerable question | 6/52 (12%) |
+| Answer language = question language | 58/58 (100%) |
 
-### Soru türüne göre
+### By question type
 
-| Tür | Soru | İsabet@1 | Doğruluk | Atıf doğru |
+| Type | Questions | Hit@1 | Accuracy | Citation correct |
 |---|---|---|---|---|
-| aynı kelimelerle | 7 | 7/7 | 7/7 (%100) | 5/7 |
-| farklı kelimelerle | 6 | 5/6 | 5/6 (%83) | 4/6 |
-| çekim ekli | 6 | 6/6 | 5/6 (%83) | 3/6 |
-| çok parçalı | 5 | 5/5 | 3/5 (%60) | 3/5 |
-| çok belgeli | 8 | 8/8 | 5/8 (%62) | 3/8 |
-| kod / numara | 8 | 7/8 | 4/8 (%50) | 3/8 |
-| cevapsız | 8 | – | 6/8 (%75) | – |
+| same words (aynı kelimelerle) | 7 | 7/7 | 7/7 (100%) | 5/7 |
+| different words (farklı kelimelerle) | 6 | 5/6 | 5/6 (83%) | 4/6 |
+| inflected (çekim ekli) | 6 | 6/6 | 5/6 (83%) | 3/6 |
+| multi-part (çok parçalı) | 5 | 5/5 | 3/5 (60%) | 3/5 |
+| multi-document (çok belgeli) | 8 | 8/8 | 5/8 (62%) | 3/8 |
+| code / number (kod / numara) | 8 | 7/8 | 4/8 (50%) | 3/8 |
+| unanswerable (cevapsız) | 8 | – | 6/8 (75%) | – |
 
-Diller arası 12 sorunun satırı ham raporda yer alır. Türlerin soru sayısı küçük (5–12); oranlar kabaca yön gösterir.
+The row for the 12 cross-lingual questions is in the raw report. The number of questions per type is small (5–12); the ratios only give a rough direction.
 
-### Hata türleri
+### Error types
 
-| Hata türü | Soru |
+| Error type | Questions |
 |---|---|
-| atıf yanlış parçayı gösteriyor ya da geçersiz | 16 |
-| bilgi bağlamda olduğu halde "belgelerde yok" dendi | 6 |
-| hakem: cevap bağlamla desteklenmiyor | 6 |
-| bağlam doğru, aktarılan bilgi yanlış ya da yok | 3 |
-| arama cevabı içeren parçayı getirmedi | 3 |
-| cevapsız soruya cevap uyduruldu | 2 |
-| cevap eksik | 1 |
+| citation points to the wrong chunk or is invalid | 16 |
+| said "belgelerde yok" ("not in the documents") although the information was in the context | 6 |
+| judge: answer is not supported by the context | 6 |
+| context is correct, the conveyed information is wrong or missing | 3 |
+| retrieval did not return the chunk containing the answer | 3 |
+| an answer was made up for an unanswerable question | 2 |
+| answer is incomplete | 1 |
 
-Bir soru birden çok etiket alabilir. Örnekler:
+A question can receive more than one label. Examples:
 
-- **Yanlış bilgi:** "İki yıldır çalışan birinin yıllık izin hakkı kaç iş günü?" → model "22 iş günü" dedi (doğrusu 16; doğru parça 1. sıradaydı, model tablonun yanlış satırını okudu).
-- **Uydurma:** "How much does the Enterprise (Kurumsal) cloud plan cost per month?" → "249 TL" (belgede yalnızca Takım planının fiyatı var).
-- **Yersiz çekimserlik:** "MK-SEC-2026-014 hangi sürümde giderildi?" → "Bu bilgi yüklenen belgelerde bulunmuyor." (cevap bağlamdaydı: 4.1.3).
-- **Parça kaçtı:** "XR-2040'ın boyutları ve ağırlığı nedir?" → doğru belge geldi ama boyutları içeren parça ilk 6'ya girmedi; model XR-3100'ün boyutlarını verdi.
-- **Konu dışı cevap:** "Babalık izni ve taşınma izni kaçar gündür?" → model iade koşullarını anlattı. Nedeni incelenmedi.
+- **Wrong information:** "İki yıldır çalışan birinin yıllık izin hakkı kaç iş günü?" → the model said "22 iş günü" (22 working days; the correct answer is 16; the correct chunk was ranked 1st, the model read the wrong row of the table).
+- **Fabrication:** "How much does the Enterprise (Kurumsal) cloud plan cost per month?" → "249 TL" (the document only has the price of the Team (Takım) plan).
+- **Unwarranted abstention:** "MK-SEC-2026-014 hangi sürümde giderildi?" → "Bu bilgi yüklenen belgelerde bulunmuyor." ("This information is not in the uploaded documents."; the answer was in the context: 4.1.3).
+- **Chunk missed:** "XR-2040'ın boyutları ve ağırlığı nedir?" → the correct document was retrieved, but the chunk containing the dimensions did not make it into the top 6; the model gave the dimensions of the XR-3100.
+- **Off-topic answer:** "Babalık izni ve taşınma izni kaçar gündür?" → the model described the return conditions. The cause was not investigated.
 
-### Gecikme (60 soru; GPU'da hakem çağrılarıyla aynı anda, yani iyimser değil)
+### Latency (60 questions; on the GPU at the same time as the judge calls, so not optimistic)
 
-| Aşama | p50 | p95 |
+| Stage | p50 | p95 |
 |---|---|---|
-| Soru embedding'i | 61 ms | 1034 ms |
-| Veritabanı araması | 5 ms | 21 ms |
-| İlk token | 3,9 sn | 7,2 sn |
-| LLM (cevabın tamamı) | 7,9 sn | 26,0 sn |
-| Hattın tamamı | 8,2 sn | 26,1 sn |
+| Question embedding | 61 ms | 1034 ms |
+| Database search | 5 ms | 21 ms |
+| First token | 3.9 s | 7.2 s |
+| LLM (full answer) | 7.9 s | 26.0 s |
+| Whole pipeline | 8.2 s | 26.1 s |
 
-Bu sayılar etkileşimli kullanımdaki sürelerden belirgin biçimde yüksek: çalıştırma sırasında cevap ve hakem aynı modeli sırayla kullandı ve ekran kartı başka uygulamalarla paylaşımlıydı. Etkileşimli kullanımda sıcak modelde ilk token 0,3–0,5 sn ölçülmüştü (dalga 0 smoke testi).
+These numbers are markedly higher than the times in interactive use: during the run the answer and the judge used the same model in turn, and the graphics card was shared with other applications. In interactive use, first token on a warm model had been measured at 0.3–0.5 s (wave 0 smoke test).
 
-## Cevap modeli karşılaştırması
+## Answer model comparison
 
-Aynı 60 soru, aynı arama (hibrit varsayılan, `top_k=6`, kümenin belgeleriyle sınırlı), yalnızca cevap modeli değişti. Hakem üç çalıştırmada da `gemma3:4b`. Her model tek çalıştırma (26 Aralık 2026); kayıtlı çalıştırmalar: "taban: hibrit varsayilan", "model: bonsai-2:9b", "model: qwen3:8b".
+Same 60 questions, same retrieval (hybrid default, `top_k=6`, restricted to the set's documents); only the answer model changed. The judge is `gemma3:4b` in all three runs. One run per model (26 December 2026); saved runs: "taban: hibrit varsayilan" (baseline: hybrid default), "model: bonsai-2:9b", "model: qwen3:8b".
 
-| Ölçüt | `gemma3:4b` (varsayılan) | `bonsai-2:9b` | `qwen3:8b` |
+| Measure | `gemma3:4b` (default) | `bonsai-2:9b` | `qwen3:8b` |
 |---|---|---|---|
-| Doğruluk, tüm sorular (kural + çekimserlik) | 45/60 (%75) | 57/60 (%95) | 56/60 (%93) |
-| Cevaplanabilir sorularda doğru | 39/52 | 49/52 | 48/52 |
-| Hakem: doğru | 38/52 | 48/52 | 45/52 |
-| Cevapsız soruda çekimser | 6/8 | 8/8 | 8/8 |
-| Yanlış çekimserlik | 6/52 | 3/52 | 3/52 |
-| Atıf doğru parçayı gösteriyor | 30/52 | 45/52 | 47/52 |
-| Bağlam doğru, cevap yanlış | 10/49 | 0/49 | 1/49 |
-| Modelin Ollama'daki boyutu | 3,4 GB | 3,2 GB | 5,2 GB |
+| Accuracy, all questions (rule + abstention) | 45/60 (75%) | 57/60 (95%) | 56/60 (93%) |
+| Correct on answerable questions | 39/52 | 49/52 | 48/52 |
+| Judge: correct | 38/52 | 48/52 | 45/52 |
+| Abstained on unanswerable question | 6/8 | 8/8 | 8/8 |
+| Wrong abstention | 6/52 | 3/52 | 3/52 |
+| Citation points to the correct chunk | 30/52 | 45/52 | 47/52 |
+| Context correct, answer wrong | 10/49 | 0/49 | 1/49 |
+| Model size in Ollama | 3.4 GB | 3.2 GB | 5.2 GB |
 
-Okuma:
+Reading:
 
-- **Darboğaz cevap modeliydi; daha büyük model bunu kapatıyor.** Arama üç çalıştırmada aynı (İsabet@1 50/52). Küçük modelin bağlam doğruyken yanıldığı 10 sorunun tamamı `bonsai-2:9b` ile doğru: yanlış tablo satırı (2 yıllık izin 22 yerine 16 gün), konu dışı cevap (babalık ve taşınma izni), uydurulan fiyat (Kurumsal plan) düzeldi.
-- **Kalan hataların kaynağı arama.** İki büyük modelde de yanlış çekimser kalınan 3 soru, cevabı içeren parçanın ilk 6'ya girmediği 3 sorudur (mor ışık, XR-2040 boyutları, IP sınıfları). Model burada "belgelerde yok" diyerek doğru davranıyor; düzeltilecek yer `top_k` ya da parçalama.
-- İki büyük model arasındaki fark (57'ye 56) bu küme boyutunda anlamlı değildir.
+- **The bottleneck was the answer model; a larger model closes it.** Retrieval is the same in all three runs (Hit@1 50/52). All 10 questions where the small model was wrong although the context was correct are correct with `bonsai-2:9b`: the wrong table row (leave after 2 years is 16 days, not 22), the off-topic answer (paternity and moving leave) and the made-up price (Enterprise (Kurumsal) plan) were fixed.
+- **The remaining errors come from retrieval.** For both larger models, the 3 questions with a wrong abstention are the 3 questions where the chunk containing the answer did not make it into the top 6 (purple light, XR-2040 dimensions, IP ratings). Here the model behaves correctly by saying "belgelerde yok" ("not in the documents"); the place to fix is `top_k` or chunking.
+- The difference between the two larger models (57 versus 56) is not meaningful at this set size.
 
-Sınırlar:
+Limits:
 
-- Tek çalıştırma; `temperature=0.2` ile tekrarlar arasında birkaç soru oynayabilir.
-- Hakem sayıları için bkz. aşağıdaki güvenilirlik bölümü; sadakat satırı bu yüzden tabloya alınmadı.
-- **Gecikme karşılaştırılmadı.** Taban çalıştırması ekran kartı başka bir projeyle paylaşılırken, diğer ikisi kart boşken alındı; kayıtlı süreler birbirine göre okunmamalıdır. `qwen3:8b` cevaptan önce "düşünme" adımı yapar.
-- `bonsai-2:9b` ve `qwen3:8b` bu makinede başka bir proje için indirilmişti; `docker compose up` bunları kendiliğinden indirmez. Varsayılan model `gemma3:4b` olarak bırakıldı. Denemek için modeli indirin ve Ayarlar sayfasından ya da `LLM_MODEL` ile seçin.
+- Single run; with `temperature=0.2` a few questions may shift between repetitions.
+- For the judge numbers see the reliability section below; this is why the faithfulness row was left out of the table.
+- **Latency was not compared.** The baseline run was taken while the graphics card was shared with another project, the other two while the card was idle; the recorded times must not be read against each other. `qwen3:8b` performs a "thinking" step before answering.
+- `bonsai-2:9b` and `qwen3:8b` had been downloaded on this machine for another project; `docker compose up` does not download them on its own. The default model was left as `gemma3:4b`. To try them, download the model and select it on the Settings page or with `LLM_MODEL`.
 
-## Hakem güvenilirliği
+## Judge reliability
 
-`eval/judge-calibration.jsonl`: 71 örnek. 59'u yukarıdaki taban çalıştırmasının gerçek cevapları, 12'si doğru bir cevaptaki sayının bilerek değiştirildiği bozulmuş cevaplar. Ham çıktı: [evaluation-runs/judge-check.txt](evaluation-runs/judge-check.txt). Hakem modeli `gemma3:4b`, tek çalıştırma.
+`eval/judge-calibration.jsonl`: 71 examples. 59 are the real answers of the baseline run above; 12 are corrupted answers in which the number in a correct answer was deliberately changed. Raw output: [evaluation-runs/judge-check.txt](evaluation-runs/judge-check.txt). Judge model `gemma3:4b`, single run.
 
-| Karar | Uyum | Cohen kappa | Örnek |
+| Verdict | Agreement | Cohen's kappa | Examples |
 |---|---|---|---|
-| Doğruluk (doğru / doğru değil) | %96 | 0,92 | 71 |
-| Doğruluk (4 sınıf) | %94 | 0,91 | 71 |
-| Bağlama sadakat (sadık / sadık değil) | %71 | 0,40 | 41 |
+| Correctness (correct / not correct) | 96% | 0.92 | 71 |
+| Correctness (4 classes) | 94% | 0.91 | 71 |
+| Faithfulness to the context (faithful / not faithful) | 71% | 0.40 | 41 |
 
-Okuma:
+Reading:
 
-- **Doğruluk kararı kullanılabilir.** 71 örnekte 3 uyuşmazlık: hakem doğru bir cevabı "kaynak işareti içeriyor" diye yanlış saydı, doğru cevaba eklenen fazladan (ve doğru) bir ayrıntıyı hata saydı, yalnızca sorudaki kodu tekrar eden bir cevabı doğru saydı.
-- **Sadakat kararı güvenilir değil** (kappa 0,40). İki ayrı hata türü var:
-  - Sayısı değiştirilmiş ya da yanlış ürüne atfedilmiş cevaplara "bağlamla destekleniyor" dedi (16 örneğin 5'i; ör. garanti 36 ay yerine 24 ay yazan cevap). Sayı hatalarını yakalamak için hakem yerine kurala dayalı sayı denetimi kullanılmalı.
-  - Yalnızca "belgelerde bulunmuyor" diyen cevapların 7'sine, cevapta olmayan iddialar uydurarak "sadık değil" dedi. Değerlendirme çalıştırmasında salt çekimser cevaplar hakeme sorulmadan sadık sayılıyor; bu sınama o kuralı atladığı için hata burada görünüyor.
-- Sonuç: taban çizgisindeki "Hakem: bağlama sadık %90" satırı **güvenilmez**; "Kural: cevaptaki tüm sayılar bağlamda var" satırı hakemden bağımsızdır.
+- **The correctness verdict is usable.** 3 disagreements in 71 examples: the judge counted a correct answer as wrong because it "contains a source marker", counted an extra (and correct) detail added to a correct answer as an error, and counted an answer that only repeated the code from the question as correct.
+- **The faithfulness verdict is not reliable** (kappa 0.40). There are two separate kinds of error:
+  - It said "supported by the context" for answers whose number had been changed or that were attributed to the wrong product (5 of 16 examples; e.g. an answer stating a 24-month warranty instead of 36 months). To catch number errors, the rule-based number check should be used instead of the judge.
+  - For 7 of the answers that only said "belgelerde bulunmuyor" ("not in the documents"), it said "not faithful", inventing claims that were not in the answer. In an evaluation run, purely abstaining answers are counted as faithful without asking the judge; this check skips that rule, which is why the error shows up here.
+- Conclusion: the "Judge: faithful to the context 90%" row in the baseline is **unreliable**; the "Rule: all numbers in the answer appear in the context" row is independent of the judge.
 
-Etiketlerin sınırı:
+Limits of the labels:
 
-- Etiketleri bir insan değil, projeyi yürüten model (lead) verdi; her cevap referans cevapla karşılaştırılarak okundu.
-- Doğruluk etiketleri verilirken hakemin o cevaba verdiği karar da görünüyordu; bu, uyumu olduğundan yüksek gösterebilir.
-- "Sadık" etiketlerinde bağlamın tamamı okunmadı: cevabın referansla aynı bilgiyi verdiği ve cevaptaki sayıların bağlamda geçtiği (betikle) denetlendi.
-- Dosya `scripts/make_judge_calibration.js` ile üretildi (etiketler betiğin içindedir).
+- The labels were assigned not by a human but by the model running the project (lead); each answer was read against the reference answer.
+- When the correctness labels were assigned, the judge's verdict on that answer was also visible; this may make the agreement look higher than it is.
+- For the "faithful" labels the whole context was not read: it was checked (with a script) that the answer gives the same information as the reference and that the numbers in the answer occur in the context.
+- The file was generated with `scripts/make_judge_calibration.js` (the labels are inside the script).
 
-## Ölçülmeyenler
+## Not measured
 
-| Başlık | Durum |
+| Item | Status |
 |---|---|
-| Reranker, sorgu genişletme ve `top_k` değişikliğinin **cevap** doğruluğuna etkisi | ölçülmedi (yalnızca arama metrikleri var) |
-| Aynı yapılandırmanın tekrarlı çalıştırmalardaki dağılımı | ölçülmedi |
+| Effect of the reranker, query expansion and a `top_k` change on **answer** accuracy | not measured (only retrieval metrics exist) |
+| Spread of the same configuration across repeated runs | not measured |
 
-## Yeniden üretme
+## Reproducing
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -187,4 +187,4 @@ Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend
 Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval --scope --grid mode=hybrid,vector,keyword --grid top_k=3,6,12 --save --dataset mavikuyu-60 --name "mod x top_k"
 ```
 
-İlk komut bu makinede yaklaşık 30 dakika sürdü (1827 sn).
+The first command took about 30 minutes on this machine (1827 s).

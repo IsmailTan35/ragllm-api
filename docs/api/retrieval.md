@@ -1,49 +1,49 @@
-# Arama API'si
+# Retrieval API
 
-Bu belge arama alanının uç noktalarını anlatır: arama (cevap üretmeden), arama yapılandırması, vektör depolarının durumu ve Qdrant eşitlemesi. Taban adres `http://localhost:8000`. Kimlik doğrulama yoktur, gövdeler JSON'dur. Hata cevapları FastAPI biçimindedir (`{"detail": "..."}`); doğrulama hataları 422 döner.
+This document describes the endpoints of the retrieval area: search (without generating an answer), retrieval configuration, the status of the vector stores and Qdrant synchronisation. The base address is `http://localhost:8000`. There is no authentication, and bodies are JSON. Error responses are in FastAPI format (`{"detail": "..."}`); validation errors return 422.
 
-Aynı arama seçenekleri sohbette de geçerlidir: `POST /api/chat` gövdesindeki `options` nesnesi (`RagOptions`) aşağıdaki [seçenekler](#arama-seçenekleri) tablosundaki alanları alır.
+The same retrieval options apply in chat as well: the `options` object (`RagOptions`) in the `POST /api/chat` body takes the fields in the [options](#retrieval-options) table below.
 
-| Yol | Ne yapar |
+| Path | What it does |
 |---|---|
-| `POST /api/search` | Arama yapar, parça listesini döndürür. |
-| `POST /api/search/detail` | Aynı arama; üretilen sorgular, aşama süreleri, reranker ve depo durumu ile. |
-| `GET /api/search/config` | Seçilebilir değerler, varsayılanlar, reranker ve Qdrant durumu (ayar ekranı için). |
-| `GET /api/vector-stores` | Her deponun kayıt sayısı, indeks parametreleri ve eşitleme durumu. |
-| `POST /api/vector-stores/qdrant/sync` | Qdrant'ı şimdi eşitler. |
-| `POST /api/vector-stores/qdrant/rebuild` | Qdrant koleksiyonunu silip baştan kurar. |
+| `POST /api/search` | Runs a search and returns the chunk list. |
+| `POST /api/search/detail` | The same search; with the generated queries, stage durations, reranker and store status. |
+| `GET /api/search/config` | Selectable values, defaults, reranker and Qdrant status (for the settings screen). |
+| `GET /api/vector-stores` | Record count, index parameters and sync status of each store. |
+| `POST /api/vector-stores/qdrant/sync` | Synchronises Qdrant now. |
+| `POST /api/vector-stores/qdrant/rebuild` | Deletes the Qdrant collection and builds it from scratch. |
 
-## Arama seçenekleri
+## Retrieval options
 
-`POST /api/search` ve `/api/search/detail` gövdesinde `query` ile birlikte düz alanlar olarak, `POST /api/chat` içinde `options` nesnesinde verilir. Hepsi isteğe bağlıdır.
+They are given as flat fields alongside `query` in the body of `POST /api/search` and `/api/search/detail`, and in the `options` object in `POST /api/chat`. All are optional.
 
-| Alan | Tür | Varsayılan | Anlamı |
+| Field | Type | Default | Meaning |
 |---|---|---|---|
-| `mode` | `hybrid` \| `vector` \| `keyword` | `hybrid` | Arama modu. |
-| `top_k` | 1–50 | `TOP_K` (6) | Dönen parça sayısı. |
-| `candidates` | 1–500 | 30 | Her aramadan (her sorgu için vektör ve anahtar kelime ayrı ayrı) alınan aday sayısı. |
-| `document_ids` | UUID listesi | yok | Verilirse yalnızca bu belgelerde aranır; boş liste sonuç döndürmez. |
-| `vector_weight` | 0–10 | 1.0 | Hibrit birleştirmede vektör listesinin ağırlığı. |
-| `keyword_weight` | 0–10 | 0.3 | Hibrit birleştirmede anahtar kelime listesinin ağırlığı. 0: sıra yalnızca vektöre göre. |
-| `rrf_k` | 1–1000 | 2 | RRF sabiti. Parçanın puanı = Σ `ağırlık / (rrf_k + listedeki sıra)`. Küçük değer ilk sıraları öne çıkarır. |
-| `keyword_ranker` | `ts_rank_cd` \| `bm25` | `ts_rank_cd` | Anahtar kelime adaylarının sıralama formülü. `bm25` nadir terimlere daha çok ağırlık verir. |
-| `code_boost` | bool | `true` | `mode=hybrid` iken, en çok 3 kelimelik ve kod benzeri bir kelime (harf + rakam; `RMA-4471`, `MK-XR2040-G`) içeren sorguda anahtar kelime listesinin ağırlığını `max(keyword_weight, 1,5 × vector_weight)` yapar; birebir kod eşleşmesi vektör benzerliğinin önüne geçer. Devreye girdiğinde izde `code_boost: true` görünür. |
-| `rerank` | bool | `RERANK` ayarı (`false`) | Aramanın ilk adaylarını cross-encoder ile yeniden sıralar. Servis kapalıysa atlanır. |
-| `rerank_candidates` | 1–200 | 20 | Reranker'a verilen aday sayısı. `top_k`'dan küçükse `top_k` kullanılır. |
-| `query_expansion` | `none` \| `multi_query` \| `hyde` | `none` | Aramadan önce LLM ile sorgu üretme (aşağıya bakın). |
-| `expansion_queries` | 1–6 | 3 | `multi_query` modunda üretilen ek sorgu sayısı. |
-| `vector_store` | `pgvector` \| `qdrant` | `VECTOR_STORE` ayarı (`pgvector`) | Vektör adaylarının alındığı depo. Qdrant kapalıysa pgvector'e dönülür. |
-| `native_hybrid` | bool | `false` | `mode=hybrid` iken birleştirmeyi deponun kendisi yapar (yalnızca Qdrant: yoğun + seyrek BM25 vektör, sunucuda RRF). `vector_weight`, `keyword_weight`, `rrf_k`, `keyword_ranker` bu durumda kullanılmaz. |
-| `ef_search` | 1–10000 | deponun varsayılanı | HNSW arama genişliği (pgvector `hnsw.ef_search`, Qdrant `hnsw_ef`). |
-| `model` | metin | `LLM_MODEL` | Sorgu genişletmede (ve sohbette cevapta) kullanılan LLM. |
-| `temperature` | 0–2 | 0.2 | Yalnızca sohbette: cevap sıcaklığı. |
+| `mode` | `hybrid` \| `vector` \| `keyword` | `hybrid` | Retrieval mode. |
+| `top_k` | 1–50 | `TOP_K` (6) | Number of chunks returned. |
+| `candidates` | 1–500 | 30 | Number of candidates taken from each search (vector and keyword separately for each query). |
+| `document_ids` | UUID list | none | If given, only these documents are searched; an empty list returns no results. |
+| `vector_weight` | 0–10 | 1.0 | Weight of the vector list in hybrid fusion. |
+| `keyword_weight` | 0–10 | 0.3 | Weight of the keyword list in hybrid fusion. 0: ranking by vector only. |
+| `rrf_k` | 1–1000 | 2 | RRF constant. A chunk's score = Σ `weight / (rrf_k + rank in the list)`. A small value favours the top ranks. |
+| `keyword_ranker` | `ts_rank_cd` \| `bm25` | `ts_rank_cd` | Ranking formula for the keyword candidates. `bm25` gives more weight to rare terms. |
+| `code_boost` | bool | `true` | When `mode=hybrid`, for a query of at most 3 words that contains a code-like word (letters + digits; `RMA-4471`, `MK-XR2040-G`), sets the weight of the keyword list to `max(keyword_weight, 1.5 × vector_weight)`; an exact code match takes precedence over vector similarity. When it kicks in, `code_boost: true` appears in the trace. |
+| `rerank` | bool | `RERANK` setting (`false`) | Re-ranks the top candidates of the search with a cross-encoder. Skipped if the service is down. |
+| `rerank_candidates` | 1–200 | 20 | Number of candidates given to the reranker. If smaller than `top_k`, `top_k` is used. |
+| `query_expansion` | `none` \| `multi_query` \| `hyde` | `none` | Generating queries with the LLM before the search (see below). |
+| `expansion_queries` | 1–6 | 3 | Number of extra queries generated in `multi_query` mode. |
+| `vector_store` | `pgvector` \| `qdrant` | `VECTOR_STORE` setting (`pgvector`) | The store the vector candidates are taken from. If Qdrant is down, it falls back to pgvector. |
+| `native_hybrid` | bool | `false` | When `mode=hybrid`, the store itself does the fusion (Qdrant only: dense + sparse BM25 vector, RRF on the server). `vector_weight`, `keyword_weight`, `rrf_k`, `keyword_ranker` are not used in this case. |
+| `ef_search` | 1–10000 | the store's default | HNSW search width (pgvector `hnsw.ef_search`, Qdrant `hnsw_ef`). |
+| `model` | text | `LLM_MODEL` | The LLM used for query expansion (and for the answer in chat). |
+| `temperature` | 0–2 | 0.2 | Chat only: answer temperature. |
 
-Sorgu genişletme modları:
+Query expansion modes:
 
-- `multi_query`: LLM soruyu `expansion_queries` farklı biçimde yeniden yazar (biri öteki dilde). Özgün soru ve her biçim ayrı aranır, listeler RRF ile birleştirilir.
-- `hyde`: LLM soruya varsayımsal bir cevap paragrafı yazar. Vektör araması özgün sorunun ve bu paragrafın embedding'leriyle, anahtar kelime araması yalnızca özgün soruyla yapılır. `mode=keyword` iken atlanır.
+- `multi_query`: the LLM rewrites the question in `expansion_queries` different ways (one of them in the other language). The original question and each variant are searched separately, and the lists are fused with RRF.
+- `hyde`: the LLM writes a hypothetical answer paragraph for the question. Vector search is done with the embeddings of the original question and of this paragraph; keyword search is done with the original question only. Skipped when `mode=keyword`.
 
-LLM'e ulaşılamazsa arama özgün soruyla sürer; hata `extra.expansion.error` alanına yazılır.
+If the LLM cannot be reached, the search continues with the original question; the error is written to the `extra.expansion.error` field.
 
 ## `POST /api/search`
 
@@ -51,7 +51,7 @@ LLM'e ulaşılamazsa arama özgün soruyla sürer; hata `extra.expansion.error` 
 {"query": "XR-2040 pil ömrü", "top_k": 2, "rerank": true}
 ```
 
-Yalnızca `query` zorunludur (1–2000 karakter). Cevap, en iyiden kötüye parça listesidir: (bu belgedeki cevap örneklerinde alanlar ve biçim gerçektir; kimlikler, süreler ve bazı puanlar örnek değerlerdir)
+Only `query` is required (1–2000 characters). The response is the chunk list, from best to worst: (in the response examples in this document the fields and format are real; the IDs, durations and some scores are example values)
 
 ```json
 [
@@ -72,22 +72,22 @@ Yalnızca `query` zorunludur (1–2000 karakter). Cevap, en iyiden kötüye par�
 ]
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `id` | Parça kimliği (`chunks.id`). |
-| `score` | Birleştirme (RRF) puanı. Tek listeli modlarda `1 / (rrf_k + sıra)`. |
-| `vector_rank`, `vector_score` | Vektör listesindeki sıra ve kosinüs benzerliği; `keyword` modunda `null`. Birden çok sorgu varsa en iyi sıra ve en yüksek puan. |
-| `keyword_rank`, `keyword_score` | Anahtar kelime listesindeki sıra ve ham puan (`ts_rank_cd` ya da BM25); `vector` modunda ya da eşleşme yoksa `null`. |
-| `rerank_score` | Cross-encoder ilgililik puanı (0–1). Reranker uygulanmadıysa `null`. |
-| `rerank_rank` | Reranker sonrası sıra (1'den başlar). Uygulanmadıysa `null`. |
+| `id` | Chunk ID (`chunks.id`). |
+| `score` | Fusion (RRF) score. In single-list modes, `1 / (rrf_k + rank)`. |
+| `vector_rank`, `vector_score` | Rank in the vector list and cosine similarity; `null` in `keyword` mode. If there is more than one query, the best rank and the highest score. |
+| `keyword_rank`, `keyword_score` | Rank in the keyword list and raw score (`ts_rank_cd` or BM25); `null` in `vector` mode or if there is no match. |
+| `rerank_score` | Cross-encoder relevance score (0–1). `null` if the reranker was not applied. |
+| `rerank_rank` | Rank after the reranker (starts at 1). `null` if not applied. |
 
-Reranker uygulandığında liste `rerank_score`'a göre sıralıdır; `score` ve `*_rank` alanları aramanın özgün değerlerini korur.
+When the reranker is applied, the list is sorted by `rerank_score`; the `score` and `*_rank` fields keep the original values from the search.
 
-Hatalar: 422 geçersiz alan (`mode`, `vector_store`, `query_expansion`, `keyword_ranker`, sınır dışı sayılar); 503 Ollama'ya ulaşılamıyor ya da embedding modeli yok. Reranker ve Qdrant hataları hata döndürmez (arama onlarsız tamamlanır); ne olduğunu görmek için `/api/search/detail` kullanın.
+Errors: 422 invalid field (`mode`, `vector_store`, `query_expansion`, `keyword_ranker`, out-of-range numbers); 503 Ollama cannot be reached or the embedding model is missing. Reranker and Qdrant failures do not return an error (the search completes without them); use `/api/search/detail` to see what happened.
 
 ## `POST /api/search/detail`
 
-Gövde `/api/search` ile aynıdır. Cevap:
+The body is the same as for `/api/search`. Response:
 
 ```json
 {
@@ -108,21 +108,21 @@ Gövde `/api/search` ile aynıdır. Cevap:
 }
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `queries` | Aramada kullanılan sorgular. `kind`: `original` (soru), `variant` (`multi_query` ürünü), `hyde` (varsayımsal cevap). `vector` / `keyword`: sorgunun hangi aramalarda kullanıldığı. |
-| `options` | Çözülmüş seçenekler (varsayılanlar doldurulmuş). |
-| `timings` | Aşama süreleri (ms). `expand_ms` yalnızca genişletme açıkken, `embed_ms` `keyword` modu dışında, `rerank_ms` reranker çağrıldığında vardır. |
-| `extra.expansion` | `mode`, üretilen `queries`; varsa `error` (LLM hatası) ya da `skipped` (neden atlandığı). Genişletme kapalıyken yoktur. |
-| `extra.vector_store` | `requested` (istenen depo), `used` (kullanılan), `native_hybrid`, `lists` (birleştirilen liste sayısı); depo hata verdiyse `error`, istenen özellik desteklenmiyorsa `note`. |
-| `extra.rerank` | `applied` (uygulandı mı), `candidates` (reranker'a giden aday sayısı), `changed` (ilk `top_k` içinde sırası değişen parça sayısı); uygulanamadıysa `error`. Reranker kapalıyken yoktur. |
-| `hits` | `/api/search` cevabıyla aynı liste. |
+| `queries` | The queries used in the search. `kind`: `original` (the question), `variant` (product of `multi_query`), `hyde` (hypothetical answer). `vector` / `keyword`: which searches the query was used in. |
+| `options` | Resolved options (defaults filled in). |
+| `timings` | Stage durations (ms). `expand_ms` is present only when expansion is on, `embed_ms` except in `keyword` mode, `rerank_ms` when the reranker was called. |
+| `extra.expansion` | `mode`, the generated `queries`; where present `error` (LLM error) or `skipped` (why it was skipped). Absent when expansion is off. |
+| `extra.vector_store` | `requested` (the requested store), `used` (the one used), `native_hybrid`, `lists` (number of lists fused); `error` if the store failed, `note` if the requested feature is not supported. |
+| `extra.rerank` | `applied` (whether it was applied), `candidates` (number of candidates sent to the reranker), `changed` (number of chunks within the first `top_k` whose rank changed); `error` if it could not be applied. Absent when the reranker is off. |
+| `hits` | The same list as the `/api/search` response. |
 
-Sohbet izlerinde (`GET /api/traces/{id}`) aynı `timings` ve `extra` anahtarları bulunur; parçalara `rerank_score` ve `rerank_rank` da yazılır.
+Chat traces (`GET /api/traces/{id}`) contain the same `timings` and `extra` keys; `rerank_score` and `rerank_rank` are also written to the chunks.
 
 ## `GET /api/search/config`
 
-Ayar ekranının ihtiyaç duyduğu her şey tek cevapta:
+Everything the settings screen needs in a single response:
 
 ```json
 {
@@ -154,9 +154,9 @@ Ayar ekranının ihtiyaç duyduğu her şey tek cevapta:
 }
 ```
 
-- `reranker.available` `false` ise cevapta `error` alanı vardır ve `model` gibi alanlar yoktur. Arayüz `rerank` anahtarını yine de gösterebilir; istek hata vermez, yalnızca reranker uygulanmaz.
-- `vector_stores[].available` `false` olan depo seçilirse arama pgvector ile yapılır.
-- Bu uç nokta hata döndürmez; servis durumlarını her çağrıda yeniden yoklar (kapalı servis için en çok yaklaşık 2 saniye bekler).
+- If `reranker.available` is `false`, the response has an `error` field and fields such as `model` are absent. The UI can still show the `rerank` switch; the request does not fail, the reranker is simply not applied.
+- If a store whose `vector_stores[].available` is `false` is selected, the search is done with pgvector.
+- This endpoint does not return an error; it probes the service statuses again on every call (waiting at most about 2 seconds for a service that is down).
 
 ## `GET /api/vector-stores`
 
@@ -195,43 +195,43 @@ Ayar ekranının ihtiyaç duyduğu her şey tek cevapta:
 }
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `count` | Depodaki parça (nokta) sayısı. |
-| `index.m`, `index.ef_construction`, `index.ef_search` | HNSW parametreleri. Qdrant'ta `ef_search` `null` ise sorguda verilmedikçe Qdrant'ın varsayılanı kullanılır. |
-| `index.full_scan_threshold_kb` | Qdrant: bu boyutun altındaki segmentlerde HNSW kurulmaz, tam tarama yapılır (küçük kümelerde `indexed_vectors_count` bu yüzden 0 olabilir). |
-| `sync.state` | pgvector için her zaman `source` (doğruluk kaynağı). Qdrant için: `idle` (henüz denenmedi), `syncing`, `ok`, `unavailable` (Qdrant'a ulaşılamadı), `error`. |
-| `sync.pending.missing` | PostgreSQL'de olup Qdrant'a henüz yazılmamış (ya da yerinde güncellenmiş) parça sayısı. |
-| `sync.pending.stale` | Qdrant'ta olup PostgreSQL'den silinmiş parça sayısı. |
-| `sync.in_sync` | İkisi de 0 ise `true`. |
-| `sync.listening` | Bu backend örneği `chunks_changed` bildirimlerini dinliyor mu. |
-| `sync.last_*`, `sync.total_*`, `sync.runs` | Bu backend örneğinin yaptığı eşitlemeler (örnek yeniden başlayınca sıfırlanır). |
+| `count` | Number of chunks (points) in the store. |
+| `index.m`, `index.ef_construction`, `index.ef_search` | HNSW parameters. In Qdrant, if `ef_search` is `null`, Qdrant's default is used unless one is given in the query. |
+| `index.full_scan_threshold_kb` | Qdrant: for segments below this size HNSW is not built and a full scan is done (which is why `indexed_vectors_count` can be 0 for small sets). |
+| `sync.state` | Always `source` for pgvector (the source of truth). For Qdrant: `idle` (not attempted yet), `syncing`, `ok`, `unavailable` (Qdrant could not be reached), `error`. |
+| `sync.pending.missing` | Number of chunks that are in PostgreSQL but have not yet been written to Qdrant (or were updated in place). |
+| `sync.pending.stale` | Number of chunks that are in Qdrant but have been deleted from PostgreSQL. |
+| `sync.in_sync` | `true` if both are 0. |
+| `sync.listening` | Whether this backend instance is listening for `chunks_changed` notifications. |
+| `sync.last_*`, `sync.total_*`, `sync.runs` | The syncs performed by this backend instance (reset when the instance restarts). |
 
-Qdrant kapalıysa kaydı `{"name": "qdrant", "available": false, "url": "...", "error": "...", "sync": {...}}` biçimindedir; `count`, `index` ve `sync.pending` yoktur. Uç nokta hata döndürmez.
+If Qdrant is down, its record has the form `{"name": "qdrant", "available": false, "url": "...", "error": "...", "sync": {...}}`; `count`, `index` and `sync.pending` are absent. The endpoint does not return an error.
 
-## Qdrant eşitlemesi
+## Qdrant synchronisation
 
-PostgreSQL'deki `chunks` tablosu doğruluk kaynağıdır. Backend açılışta ve `chunks` her değiştiğinde (belge yükleme, silme, yeniden indeksleme) Qdrant'ı kendiliğinden eşitler; ayrıca 60 saniyede bir karşılaştırır. Aşağıdaki uç noktalar elle tetiklemek içindir.
+The `chunks` table in PostgreSQL is the source of truth. The backend synchronises Qdrant automatically at startup and whenever `chunks` changes (document upload, deletion, re-index); it also compares them every 60 seconds. The endpoints below are for triggering it by hand.
 
 ### `POST /api/vector-stores/qdrant/sync`
 
-Gövde yoktur. Eksikleri yazar, fazlaları siler:
+There is no body. Writes what is missing, deletes what is extra:
 
 ```json
 {"upserted": 3, "deleted": 0, "postgres_count": 33, "rebuilt": false, "collection_created": false, "duration_ms": 41.7}
 ```
 
-Aynı anda başka bir backend örneği eşitliyorsa `{"skipped": true, "reason": "başka bir örnek eşitliyor"}` döner.
+If another backend instance is synchronising at the same time, it returns `{"skipped": true, "reason": "başka bir örnek eşitliyor"}` ("another instance is synchronising").
 
 ### `POST /api/vector-stores/qdrant/rebuild`
 
-Gövde yoktur. Koleksiyonu siler, yeniden kurar ve tüm parçaları PostgreSQL'den kopyalar (embedding yeniden hesaplanmaz). `QDRANT_HNSW_M` ya da `QDRANT_HNSW_EF_CONSTRUCT` ayarı değiştiğinde ve seyrek vektör formülü değiştiğinde gerekir. Cevap `sync` ile aynı biçimdedir (`"rebuilt": true`). Yeniden kurma sırasında gelen Qdrant aramaları pgvector'e düşer.
+There is no body. Deletes the collection, rebuilds it and copies all chunks from PostgreSQL (embeddings are not recomputed). It is needed when the `QDRANT_HNSW_M` or `QDRANT_HNSW_EF_CONSTRUCT` setting changes and when the sparse vector formula changes. The response has the same format as `sync` (`"rebuilt": true`). Qdrant searches that arrive during the rebuild fall back to pgvector.
 
-İkisi için de: 503 Qdrant'a ulaşılamıyor.
+For both: 503 Qdrant cannot be reached.
 
-## Arayüz için notlar
+## Notes for the UI
 
-- Ayar ekranı `GET /api/search/config` cevabındaki `defaults` ile başlamalı, seçim listelerini `modes`, `keyword_rankers`, `query_expansions`, `vector_stores` alanlarından, sayı sınırlarını `limits` alanından almalıdır.
-- `native_hybrid` yalnızca `supports_native_hybrid: true` olan depo seçiliyken ve `mode=hybrid` iken anlamlıdır.
-- Sonuç listesinde gösterilebilecek yeni alanlar: `rerank_score`, `rerank_rank`. İz görüntüleyicide: `timings.expand_ms`, `timings.rerank_ms`, `extra.expansion.queries`, `extra.rerank`, `extra.vector_store`.
-- Sorgu genişletme her soruya bir LLM çağrısı ekler (ölçülen: `multi_query` yaklaşık 0,6 sn, `hyde` yaklaşık 1,2 sn); arayüzde bunu belirtmek yararlı olur.
+- The settings screen should start with `defaults` from the `GET /api/search/config` response, and take the selection lists from the `modes`, `keyword_rankers`, `query_expansions`, `vector_stores` fields and the numeric limits from the `limits` field.
+- `native_hybrid` is meaningful only when a store with `supports_native_hybrid: true` is selected and `mode=hybrid`.
+- New fields that can be shown in the result list: `rerank_score`, `rerank_rank`. In the trace viewer: `timings.expand_ms`, `timings.rerank_ms`, `extra.expansion.queries`, `extra.rerank`, `extra.vector_store`.
+- Query expansion adds one LLM call to every question (measured: `multi_query` about 0.6 s, `hyde` about 1.2 s); it is useful to indicate this in the UI.

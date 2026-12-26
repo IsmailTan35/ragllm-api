@@ -1,18 +1,18 @@
-# Belge işleme API'si
+# Document ingestion API
 
-Belgeler, parçalar ve koleksiyonlar. Kod: `app/routers/documents.py`, `app/routers/chunks.py`,
-`app/routers/collections.py`; iş mantığı `app/ingest/`. Kimlik doğrulama yoktur. Hata cevapları
-`{"detail": "..."}` biçimindedir (doğrulama hatalarında FastAPI'nin 422 gövdesi: `{"detail": [{loc, msg, type}]}`).
+Documents, chunks and collections. Code: `app/routers/documents.py`, `app/routers/chunks.py`,
+`app/routers/collections.py`; business logic in `app/ingest/`. There is no authentication. Error responses have the
+form `{"detail": "..."}` (for validation errors, FastAPI's 422 body: `{"detail": [{loc, msg, type}]}`).
 
-İçindekiler: [Belge nesnesi](#belge-nesnesi) · [Listeleme](#listeleme-ve-süzme) · [Yükleme](#yükleme) ·
-[URL](#urlden-içe-aktarma) · [Metin](#yapıştırılan-metin) · [Kopya tespiti](#kopya-tespiti) ·
-[Parçalama ayarları](#parçalama-ayarları) · [Yeniden indeksleme](#yeniden-indeksleme) ·
-[İlerleme](#ilerleme-ve-yeniden-deneme) · [Tek belge](#tek-belge) · [Parçalar](#parçalar) ·
-[Koleksiyonlar](#koleksiyonlar) · [Python yardımcıları](#diğer-modüller-için-python-yardımcıları)
+Contents: [Document object](#document-object) · [Listing](#listing-and-filtering) · [Upload](#upload) ·
+[URL](#importing-from-a-url) · [Text](#pasted-text) · [Duplicate detection](#duplicate-detection) ·
+[Chunking settings](#chunking-settings) · [Re-indexing](#re-indexing) ·
+[Progress](#progress-and-retry) · [Single document](#single-document) · [Chunks](#chunks) ·
+[Collections](#collections) · [Python helpers](#python-helpers-for-other-modules)
 
-## Belge nesnesi
+## Document object
 
-Belge döndüren her uç nokta aynı nesneyi verir. İlk dokuz alan dalga 0'dan beri aynıdır; kalanı dalga 1 ile eklendi.
+Every endpoint that returns a document gives the same object. The first nine fields have been the same since wave 0; the rest were added with wave 1.
 
 ```json
 {
@@ -46,62 +46,62 @@ Belge döndüren her uç nokta aynı nesneyi verir. İlk dokuz alan dalga 0'dan 
 }
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `status` | `processing`, `ready`, `failed` (dalga 0 ile aynı üç değer) |
-| `error` | `failed` durumunda hata metni |
-| `page_count` | sayfa / slayt / çalışma sayfası / EPUB bölümü sayısı; sayfa kavramı olmayan türlerde 1 |
+| `status` | `processing`, `ready`, `failed` (the same three values as in wave 0) |
+| `error` | the error text in the `failed` status |
+| `page_count` | number of pages / slides / worksheets / EPUB chapters; 1 for types that have no notion of a page |
 | `stage` | `queued`, `extracting`, `ocr`, `chunking`, `embedding`, `writing`, `done`, `failed` |
-| `progress` | 0–100; bir işleme boyunca geri gitmez |
-| `stage_detail` | aşamanın ayrıntısı, gösterilmeye hazır metin: `OCR: sayfa 2/3`, `Sayfa 14/120`, `32/87 parça`, `48/210 cümle`; yoksa `null` |
-| `file_type` | saklanan dosyanın uzantısı, noktasız: `pdf`, `docx`, `html`, `pptx`, `xlsx`, `csv`, `epub`, `eml`, `md`, `txt`, `png`... |
-| `source_type` | `file` (yükleme), `url` (URL'den), `text` (yapıştırılan metin) |
-| `source_url` | `url` kaynağında yönlendirmelerden sonraki son adres |
-| `content_hash` | dosya içeriğinin SHA-256 özeti (kopya tespiti) |
-| `chunking` | belgenin şu anki parçalarının üretildiği ayarlar; dalga 0'da işlenmiş belgelerde `null` (o zamanki `.env` değerleri: recursive, 1200/200) |
-| `char_count`, `token_estimate` | çıkarılmış metnin karakter sayısı ve yaklaşık token sayısı (`karakter / 4`, yukarı yuvarlanır). Dalga 0 belgelerinde metin ilk kez istenene kadar `null` |
-| `reindex_error` | son yeniden indeksleme başarısız olduysa nedeni. Belge o durumda **`ready` kalır ve eski parçalarıyla aranabilir** |
-| `processed_at` | son başarılı işlemenin zamanı |
+| `progress` | 0–100; does not go backwards during one processing pass |
+| `stage_detail` | detail of the stage, text ready to be displayed: `OCR: sayfa 2/3` (page 2/3), `Sayfa 14/120` (page 14/120), `32/87 parça` (32/87 chunks), `48/210 cümle` (48/210 sentences); otherwise `null` |
+| `file_type` | the extension of the stored file, without the dot: `pdf`, `docx`, `html`, `pptx`, `xlsx`, `csv`, `epub`, `eml`, `md`, `txt`, `png`... |
+| `source_type` | `file` (upload), `url` (from a URL), `text` (pasted text) |
+| `source_url` | for the `url` source, the final address after redirects |
+| `content_hash` | SHA-256 hash of the file content (duplicate detection) |
+| `chunking` | the settings the document's current chunks were produced with; `null` for documents processed in wave 0 (the `.env` values of that time: recursive, 1200/200) |
+| `char_count`, `token_estimate` | the character count and approximate token count of the extracted text (`karakter / 4`, i.e. characters / 4, rounded up). `null` for wave 0 documents until the text is requested for the first time |
+| `reindex_error` | the reason if the last re-index failed. In that case the document **stays `ready` and remains searchable with its old chunks** |
+| `processed_at` | the time of the last successful processing |
 
-Yükleme uç noktalarının (`POST /api/documents`, `/url`, `/text`) cevabındaki nesnede iki alan daha vardır:
-`duplicate` (`true` ise yeni belge oluşturulmadı, var olan döndü) ve `duplicate_of` (o belgenin kimliği ya da `null`).
+The object in the response of the upload endpoints (`POST /api/documents`, `/url`, `/text`) has two more fields:
+`duplicate` (if `true`, no new document was created and the existing one was returned) and `duplicate_of` (the ID of that document, or `null`).
 
-## Listeleme ve süzme
+## Listing and filtering
 
 ### `GET /api/documents`
 
-Parametresiz çağrı dalga 0 ile aynıdır: tüm belgelerin **düz listesi**, yeniden eskiye.
+A call without parameters is the same as in wave 0: a **flat list** of all documents, newest first.
 
-| Sorgu parametresi | Anlamı |
+| Query parameter | Meaning |
 |---|---|
-| `tag` | etiket; tekrarlanabilir (`?tag=a&tag=b`: ikisini de taşıyanlar). Büyük/küçük harf ayırmaz |
-| `collection_id` | koleksiyon |
-| `type` | dosya türü (`pdf`, `html`...); tekrarlanabilir (herhangi biri) |
+| `tag` | tag; repeatable (`?tag=a&tag=b`: those carrying both). Case-insensitive |
+| `collection_id` | collection |
+| `type` | file type (`pdf`, `html`...); repeatable (any of them) |
 | `status` | `processing`, `ready`, `failed` |
 | `source_type` | `file`, `url`, `text` |
-| `q` | belge adında geçen metin (büyük/küçük harf ayırmaz) |
-| `sort` | `created_at` (varsayılan), `updated_at`, `filename`, `size_bytes`, `chunk_count`, `page_count`, `status` |
-| `order` | `desc` (varsayılan), `asc` |
-| `limit`, `offset` | sayfalama; `limit` 1–500 |
+| `q` | text contained in the document name (case-insensitive) |
+| `sort` | `created_at` (default), `updated_at`, `filename`, `size_bytes`, `chunk_count`, `page_count`, `status` |
+| `order` | `desc` (default), `asc` |
+| `limit`, `offset` | pagination; `limit` 1–500 |
 
-Cevabın biçimi `limit` parametresine bağlıdır:
+The shape of the response depends on the `limit` parameter:
 
-- `limit` **yoksa**: `[belge, belge, ...]` (süzgeçler ve sıralama yine uygulanır).
-- `limit` **varsa**: `{"items": [belge, ...], "total": 37, "limit": 20, "offset": 0}`; `total` süzgeçlere uyan toplam sayıdır.
+- **Without** `limit`: `[belge, belge, ...]` (a list of document objects; the filters and sorting are still applied).
+- **With** `limit`: `{"items": [belge, ...], "total": 37, "limit": 20, "offset": 0}`; `total` is the total number matching the filters.
 
 ```powershell
 Invoke-RestMethod "http://localhost:8000/api/documents?tag=politika&type=md&status=ready&sort=filename&order=asc&limit=20"
 ```
 
-Hatalar: geçersiz `sort`, `order`, `status`, `limit` → 422.
+Errors: invalid `sort`, `order`, `status`, `limit` → 422.
 
 ### `GET /api/documents/tags`
 
-Kullanılan etiketler, çoktan aza: `[{"tag": "politika", "count": 4}, {"tag": "İK", "count": 2}]`.
+The tags in use, most used first: `[{"tag": "politika", "count": 4}, {"tag": "İK", "count": 2}]`.
 
 ### `GET /api/documents/options`
 
-Yükleme formunu kurmak için gerekenler:
+What is needed to build the upload form:
 
 ```json
 {
@@ -116,21 +116,21 @@ Yükleme formunu kurmak için gerekenler:
 }
 ```
 
-## Yükleme
+## Upload
 
 ### `POST /api/documents` (multipart/form-data)
 
-| Form alanı | Zorunlu | Anlamı |
+| Form field | Required | Meaning |
 |---|---|---|
-| `files` | evet | bir ya da daha çok dosya |
-| `on_duplicate` | | `return` (varsayılan) ya da `allow`; bkz. [Kopya tespiti](#kopya-tespiti) |
-| `collection_id` | | verilmezse varsayılan koleksiyon |
-| `tags` | | tekrarlanabilir alan; tek alanda virgülle ayrılmış da olabilir (`İK, politika`) |
-| `metadata` | | JSON nesnesi metni: `{"yazar": "Ayşe"}` |
-| `strategy`, `chunk_size`, `chunk_overlap`, `contextual`, `semantic_threshold` | | bkz. [Parçalama ayarları](#parçalama-ayarları) |
+| `files` | yes | one or more files |
+| `on_duplicate` | | `return` (default) or `allow`; see [Duplicate detection](#duplicate-detection) |
+| `collection_id` | | the default collection if not given |
+| `tags` | | repeatable field; can also be comma-separated in a single field (`İK, politika`) |
+| `metadata` | | JSON object text: `{"yazar": "Ayşe"}` |
+| `strategy`, `chunk_size`, `chunk_overlap`, `contextual`, `semantic_threshold` | | see [Chunking settings](#chunking-settings) |
 
-Form alanları istekteki tüm dosyalara uygulanır. Cevap **202** ve dosya sırasıyla belge listesidir; işleme arka
-planda yürür, `status` alanı `GET /api/documents/{id}` ile izlenir.
+The form fields are applied to all files in the request. The response is **202** and a list of documents in file
+order; processing runs in the background, and the `status` field is followed with `GET /api/documents/{id}`.
 
 ```powershell
 curl.exe -s -F "files=@rapor.pdf" -F "files=@stok.xlsx" -F "tags=envanter" -F "strategy=markdown" http://localhost:8000/api/documents
@@ -140,41 +140,41 @@ curl.exe -s -F "files=@rapor.pdf" -F "files=@stok.xlsx" -F "tags=envanter" -F "s
 [{"id": "…", "filename": "rapor.pdf", "status": "processing", "stage": "queued", "progress": 0, "duplicate": false, "duplicate_of": null, "…": "…"}]
 ```
 
-Desteklenen türler ve metne çevrilme biçimi:
+Supported types and how they are converted to text:
 
-| Tür | Sayfa (`page`) | Metin |
+| Type | Page (`page`) | Text |
 |---|---|---|
-| PDF | sayfa | metin katmanı; 50 karakterden az metni olan sayfaya OCR (`tur+eng`) |
-| DOCX | yok | paragraflar ve tablo satırları (` \| ` ile); başlık stilleri `#` başlığına çevrilir |
-| PPTX | slayt | `# slayt başlığı`, metin kutuları, tablolar, `Konuşmacı notu: …` |
-| XLSX | çalışma sayfası | `# sayfa adı`, sonra her satır `Başlık: değer; Başlık: değer` (ilk dolu satır başlıktır) |
-| CSV, TSV | 1 | XLSX ile aynı; ayırıcı (`,` `;` sekme `\|`) ve kodlama (UTF-8, Windows-1254) kendiliğinden bulunur |
-| HTML | yok | ana içerik (`<main>`, `<article>`…); gezinme, altbilgi, kenar çubuğu, çerez bandı, betik ve stil atılır; başlıklar `#`, listeler `-`, tablo satırları ` \| ` |
-| EPUB | bölüm sırası | her bölüm bir sayfa; içindekiler (nav) belgesi atlanır |
-| EML | yok | `# konu`, `Kimden/Kime/Bilgi/Tarih`, gövde (düz metin tercih edilir, yoksa HTML gövde), `Ekler: ad1, ad2` (ek içerikleri işlenmez) |
-| MD, TXT | yok | olduğu gibi |
-| Görseller | yok | OCR |
+| PDF | page | text layer; OCR (`tur+eng`) for a page with fewer than 50 characters of text |
+| DOCX | none | paragraphs and table rows (with ` \| `); heading styles are converted to `#` headings |
+| PPTX | slide | `# slayt başlığı` (the slide title), text boxes, tables, `Konuşmacı notu: …` (speaker note) |
+| XLSX | worksheet | `# sayfa adı` (the sheet name), then each row as `Başlık: değer; Başlık: değer` (header: value; the first non-empty row is the header) |
+| CSV, TSV | 1 | the same as XLSX; the delimiter (`,` `;` tab `\|`) and the encoding (UTF-8, Windows-1254) are detected automatically |
+| HTML | none | main content (`<main>`, `<article>`…); navigation, footer, sidebar, cookie banner, scripts and styles are dropped; headings `#`, lists `-`, table rows ` \| ` |
+| EPUB | chapter order | each chapter is a page; the table of contents (nav) document is skipped |
+| EML | none | `# konu` (the subject), `Kimden/Kime/Bilgi/Tarih` (From/To/Cc/Date), body (plain text is preferred, otherwise the HTML body), `Ekler: ad1, ad2` (attachments: name1, name2; attachment contents are not processed) |
+| MD, TXT | none | as is |
+| Images | none | OCR |
 
-Hatalar:
+Errors:
 
-| Kod | Durum |
+| Code | Condition |
 |---|---|
-| 400 | desteklenmeyen uzantı; geçersiz `metadata` JSON'u; geçersiz etiket/üstveri; boyutun yarısını aşan örtüşme |
-| 404 | `collection_id` yok |
-| 413 | dosya `MAX_UPLOAD_MB` (50) sınırını aşıyor |
-| 422 | alan türü ya da aralığı hatalı (ör. `chunk_size=50`, `strategy=yok`) |
+| 400 | unsupported extension; invalid `metadata` JSON; invalid tag/metadata; overlap exceeding half of the size |
+| 404 | `collection_id` does not exist |
+| 413 | the file exceeds the `MAX_UPLOAD_MB` (50) limit |
+| 422 | wrong field type or range (e.g. `chunk_size=50`, `strategy=yok`) |
 
-Çok dosyalı istekte bir dosya reddedilirse ondan önceki dosyalar oluşturulmuş kalır (dalga 0 davranışı).
-İçeriği okunamayan dosya 202 ile kabul edilir, sonra `status: "failed"` olur ve nedeni `error` alanına yazılır.
+If a file is rejected in a multi-file request, the files before it remain created (wave 0 behaviour).
+A file whose content cannot be read is accepted with 202, then becomes `status: "failed"` and the reason is written to the `error` field.
 
-### Etiket ve üstveri kuralları
+### Tag and metadata rules
 
-- Etiket: en fazla 64 karakter, belge başına en fazla 50. Baştaki/sondaki boşluk kırpılır; büyük/küçük harf farkıyla
-  tekrar eden etiketlerden ilki kalır (`["İK", "ik"]` → `["İK"]`).
-- Üstveri: düz anahtar-değer nesnesi, en fazla 50 anahtar. Anahtar 1–64 karakter; değer metin (en fazla 2000
-  karakter), sayı, mantıksal ya da `null`. İç içe nesne ve dizi reddedilir (400).
+- Tag: at most 64 characters, at most 50 per document. Leading/trailing whitespace is trimmed; of tags that repeat
+  with only a difference in case, the first one is kept (`["İK", "ik"]` → `["İK"]`).
+- Metadata: a flat key-value object, at most 50 keys. A key is 1–64 characters; a value is a string (at most 2000
+  characters), number, boolean or `null`. Nested objects and arrays are rejected (400).
 
-## URL'den içe aktarma
+## Importing from a URL
 
 ### `POST /api/documents/url` (JSON)
 
@@ -183,31 +183,31 @@ Hatalar:
  "metadata": {}, "on_duplicate": "return", "strategy": "markdown"}
 ```
 
-Yalnızca `url` zorunludur; `filename` verilmezse sayfa başlığından (`<title>`) üretilir. Sayfa istek sırasında
-indirilir (hata hemen döner), ana metin ayıklanır, indirilen dosya saklanır ve işleme arka planda başlar.
-Cevap **202** ve belge nesnesidir (`source_type: "url"`, `source_url`: son adres).
+Only `url` is required; if `filename` is not given it is derived from the page title (`<title>`). The page is
+downloaded during the request (an error is returned immediately), the main text is extracted, the downloaded file is stored and processing starts in the background.
+The response is **202** and the document object (`source_type: "url"`, `source_url`: the final address).
 
-Kabul edilen içerik türleri: `text/html`, `application/xhtml+xml`, `text/plain`, `text/markdown`, `application/pdf`.
-Sınırlar: toplam süre `URL_FETCH_TIMEOUT` (20 sn), açılmış gövde `URL_MAX_MB` (10 MB), en fazla 5 yönlendirme.
+Accepted content types: `text/html`, `application/xhtml+xml`, `text/plain`, `text/markdown`, `application/pdf`.
+Limits: total time `URL_FETCH_TIMEOUT` (20 s), decompressed body `URL_MAX_MB` (10 MB), at most 5 redirects.
 
-İç ağ koruması (SSRF): yalnızca `http`/`https`; adreste kullanıcı adı/parola kabul edilmez; alan adı çözülür ve
-çözülen adreslerden herhangi biri herkese açık değilse (`localhost`, `127.0.0.0/8`, `10/8`, `172.16/12`, `192.168/16`,
-`169.254/16` dahil `169.254.169.254`, CGNAT, IPv6 yerel adresleri, IPv6 içine gömülü IPv4) istek reddedilir. Bağlantı
-denetlenen IP'ye kurulur, yönlendirmelerin her adımı aynı denetimden geçer.
+Internal network protection (SSRF): only `http`/`https`; a user name/password in the address is not accepted; the domain name is resolved and
+if any of the resolved addresses is not public (`localhost`, `127.0.0.0/8`, `10/8`, `172.16/12`, `192.168/16`,
+`169.254/16` including `169.254.169.254`, CGNAT, IPv6 local addresses, IPv4 embedded in IPv6) the request is rejected. The connection
+is made to the checked IP, and every step of the redirects goes through the same check.
 
-| Kod | Durum | Örnek `detail` |
+| Code | Condition | Example `detail` |
 |---|---|---|
-| 400 | engelli ya da geçersiz adres (ilk adreste ya da yönlendirme hedefinde) | `İç ağ adreslerine istek atılamaz.` · `Yalnızca http ve https adresleri kabul edilir.` |
-| 404 | `collection_id` yok | |
-| 413 | sayfa boyut sınırını aşıyor | `Sayfa 10 MB sınırını aşıyor.` |
-| 415 | içerik türü desteklenmiyor | `Desteklenmeyen içerik türü: application/json (…)` |
-| 422 | sayfada metin yok | `Sayfada metin bulunamadı (içerik JavaScript ile yükleniyor olabilir).` |
-| 502 | indirilemedi (DNS, bağlantı, 4xx/5xx, çok fazla yönlendirme) | `Sayfa indirilemedi: HTTP 404` |
-| 504 | süre sınırı aşıldı | `Sayfa süre sınırı içinde indirilemedi.` |
+| 400 | blocked or invalid address (in the first address or in a redirect target) | `İç ağ adreslerine istek atılamaz.` (requests to internal network addresses are not allowed) · `Yalnızca http ve https adresleri kabul edilir.` (only http and https addresses are accepted) |
+| 404 | `collection_id` does not exist | |
+| 413 | the page exceeds the size limit | `Sayfa 10 MB sınırını aşıyor.` (the page exceeds the 10 MB limit) |
+| 415 | content type not supported | `Desteklenmeyen içerik türü: application/json (…)` (unsupported content type) |
+| 422 | no text on the page | `Sayfada metin bulunamadı (içerik JavaScript ile yükleniyor olabilir).` (no text found on the page; the content may be loaded with JavaScript) |
+| 502 | could not be downloaded (DNS, connection, 4xx/5xx, too many redirects) | `Sayfa indirilemedi: HTTP 404` (the page could not be downloaded) |
+| 504 | time limit exceeded | `Sayfa süre sınırı içinde indirilemedi.` (the page could not be downloaded within the time limit) |
 
-JavaScript çalıştırılmaz: içeriğini tarayıcıda kuran sayfalardan metin çıkmaz.
+JavaScript is not executed: no text comes out of pages that build their content in the browser.
 
-## Yapıştırılan metin
+## Pasted text
 
 ### `POST /api/documents/text` (JSON)
 
@@ -215,118 +215,118 @@ JavaScript çalıştırılmaz: içeriğini tarayıcıda kuran sayfalardan metin 
 {"text": "# Not\n\nToplantı perşembe günü.", "title": "Toplantı notu", "format": "markdown", "tags": ["not"]}
 ```
 
-`text` zorunlu (en fazla 5.000.000 karakter). `format`: `text` (varsayılan, `.txt`) ya da `markdown` (`.md`).
-`title` verilmezse metnin ilk satırından üretilir. Diğer alanlar URL gövdesiyle aynıdır. Cevap **202** ve belge
-nesnesi (`source_type: "text"`). Metin dosya olarak saklanır; indirilebilir ve yeniden indekslenebilir.
-Hatalar: boş metin 400/422, olmayan koleksiyon 404.
+`text` is required (at most 5,000,000 characters). `format`: `text` (default, `.txt`) or `markdown` (`.md`).
+If `title` is not given it is derived from the first line of the text. The other fields are the same as in the URL body. The response is **202** and the document
+object (`source_type: "text"`). The text is stored as a file; it can be downloaded and re-indexed.
+Errors: empty text 400/422, non-existent collection 404.
 
-## Kopya tespiti
+## Duplicate detection
 
-Her yüklemede (dosya, URL, metin) içeriğin SHA-256 özeti alınır. Aynı özetle `processing` ya da `ready` durumunda bir
-belge varsa (adı ve koleksiyonu fark etmez):
+On every upload (file, URL, text) the SHA-256 hash of the content is computed. If a document with the same hash exists in the `processing` or `ready`
+status (regardless of its name and collection):
 
-- `on_duplicate=return` (varsayılan): yeni belge **oluşturulmaz**; cevapta var olan belge `duplicate: true`,
-  `duplicate_of: <kimlik>` ile döner. Kod yine 202'dir. İstekteki etiket, koleksiyon ve parçalama ayarları var olan
-  belgeye **uygulanmaz**.
-- `on_duplicate=allow`: yeni belge oluşturulur (`duplicate: false`).
+- `on_duplicate=return` (default): a new document is **not created**; the response returns the existing document with `duplicate: true`,
+  `duplicate_of: <kimlik>` (`<kimlik>` = its ID). The code is still 202. The tags, collection and chunking settings in the request are **not applied** to the
+  existing document.
+- `on_duplicate=allow`: a new document is created (`duplicate: false`).
 
-`failed` belgeler kopya sayılmaz (aynı dosya yeniden yüklenebilir). Dalga 0'da yüklenmiş belgelerin özeti açılışta
-doldurulur, yani onlar da yakalanır.
+`failed` documents do not count as duplicates (the same file can be uploaded again). The hash of documents uploaded in wave 0 is filled in
+at startup, so they are caught too.
 
-## Parçalama ayarları
+## Chunking settings
 
-Yüklemede (form alanı ya da JSON) ve yeniden indekslemede aynı alanlar kullanılır:
+The same fields are used on upload (form field or JSON) and on re-indexing:
 
-| Alan | Varsayılan | Anlamı |
+| Field | Default | Meaning |
 |---|---|---|
-| `strategy` | `recursive` | aşağıya bakın |
-| `chunk_size` | `CHUNK_SIZE` (1200) | parça başına en fazla karakter; 100–8000 |
-| `chunk_overlap` | `CHUNK_OVERLAP` (200) | komşu parçaların paylaştığı karakter; 0 ile `chunk_size / 2` arası. Yalnızca `chunk_size` verilirse `min(varsayılan, chunk_size / 4)` |
-| `contextual` | `false` | bağlamsal parça: embedding'e parça metninin önüne `Belge: <ad>` ve `Başlık: A > B` satırları eklenerek gönderilir. **Saklanan metin (`content`) ve anahtar kelime araması değişmez** |
-| `semantic_threshold` | `null` | yalnızca `semantic`: 0–1 arası kosinüs benzerliği eşiği; `null` ise belgenin kendi dağılımının alt %30'u |
+| `strategy` | `recursive` | see below |
+| `chunk_size` | `CHUNK_SIZE` (1200) | maximum characters per chunk; 100–8000 |
+| `chunk_overlap` | `CHUNK_OVERLAP` (200) | characters shared by neighbouring chunks; between 0 and `chunk_size / 2`. If only `chunk_size` is given, `min(varsayılan, chunk_size / 4)` (`varsayılan` = the default) |
+| `contextual` | `false` | contextual chunk: it is sent to the embedding with the lines `Belge: <ad>` (document: name) and `Başlık: A > B` (heading: A > B) prepended to the chunk text. **The stored text (`content`) and keyword search do not change** |
+| `semantic_threshold` | `null` | `semantic` only: a cosine similarity threshold between 0 and 1; if `null`, the bottom 30% of the document's own distribution |
 
-| Strateji | Nasıl böler | Örtüşme |
+| Strategy | How it splits | Overlap |
 |---|---|---|
-| `recursive` | sabit boyut; önce paragraf, sonra satır, cümle, kelime sınırı | son `overlap` karakter, kelime sınırından |
-| `markdown` | her başlık (`#`…`######`) yeni parça başlatır; gövdesiz başlık bir sonraki bölüme eklenir; boyutu aşan bölüm kendi içinde `recursive` ile bölünür. Başlığı olmayan metinde `recursive` ile aynıdır | yalnızca bölünen bölümün içinde |
-| `sentence` | tam cümleleri `chunk_size` dolana kadar birleştirir. Türkçe kısaltmalar (`Dr.`, `Prof.`, `bkz.`, `örn.`, `A.Ş.`, `T.C.`…), ad baş harfleri ve sıra sayıları (`3. madde`) cümle sonu sayılmaz | toplamı `overlap` karakteri aşmayan son cümleler |
-| `semantic` | cümleleri embedding'e çevirir; her sınırın solundaki ve sağındaki ikişer cümlenin benzerliği eşiğin altına düştüğü yerde ya da bir başlıkta böler; `chunk_size` yine üst sınırdır | yok (`overlap` yok sayılır) |
+| `recursive` | fixed size; first at a paragraph boundary, then line, sentence, word | the last `overlap` characters, from a word boundary |
+| `markdown` | every heading (`#`…`######`) starts a new chunk; a heading without a body is attached to the next section; a section that exceeds the size is split within itself with `recursive`. In text without headings it is the same as `recursive` | only inside the section being split |
+| `sentence` | joins whole sentences until `chunk_size` is full. Turkish abbreviations (`Dr.`, `Prof.`, `bkz.`, `örn.`, `A.Ş.`, `T.C.`…), name initials and ordinal numbers (`3. madde`) are not counted as a sentence end | the last sentences whose total does not exceed `overlap` characters |
+| `semantic` | converts the sentences to embeddings; splits where the similarity of the two sentences to the left and the two to the right of each boundary falls below the threshold, or at a heading; `chunk_size` is still the upper limit | none (`overlap` is ignored) |
 
-Tüm stratejilerde: parçalar sayfa (slayt, çalışma sayfası) sınırını aşmaz; her parça çıkarılmış metnin kesintisiz
-bir aralığıdır ve `heading_path`, `char_start`, `char_end`, `page` taşır. HTML, DOCX, PPTX, XLSX, EPUB ve e-postada
-başlıklar metne `#` ile yazıldığı için `markdown` stratejisi ve başlık yolu bu türlerde de çalışır.
+In all strategies: chunks do not cross a page (slide, worksheet) boundary; every chunk is a contiguous
+range of the extracted text and carries `heading_path`, `char_start`, `char_end`, `page`. Because in HTML, DOCX, PPTX, XLSX, EPUB and e-mail
+the headings are written into the text with `#`, the `markdown` strategy and the heading path work for these types too.
 
-`semantic` her cümle için bir embedding çağrısı yapar: uzun belgelerde işleme süresi diğer stratejilerin birkaç
-katıdır (`chunking` aşamasında `stage_detail`: `48/210 cümle`).
+`semantic` makes one embedding call per sentence: on long documents the processing time is several times that of
+the other strategies (`stage_detail` in the `chunking` stage: `48/210 cümle`, 48/210 sentences).
 
-## Yeniden indeksleme
+## Re-indexing
 
-Belge, saklanan özgün dosyasından yeniden işlenir. Eski parçalar yenileri hazır olana kadar yerinde kalır ve tek
-bir veritabanı işleminde değiştirilir: arama hiçbir an boş ya da karışık parça görmez. Yeni parçaların `id`
-değerleri yenidir (eski parça kimlikleri geçersiz olur).
+The document is processed again from its stored original file. The old chunks stay in place until the new ones are ready and are replaced in a single
+database transaction: retrieval never sees empty or mixed chunks at any moment. The `id`
+values of the new chunks are new (the old chunk IDs become invalid).
 
-### `POST /api/documents/{id}/reindex` (JSON, gövde isteğe bağlı)
+### `POST /api/documents/{id}/reindex` (JSON, body optional)
 
 ```json
 {"strategy": "markdown", "chunk_size": 800, "chunk_overlap": 100, "contextual": true}
 ```
 
-Verilmeyen alanlar **belgenin mevcut ayarından** gelir (ör. yalnızca `{"contextual": true}` göndermek strateji ve
-boyutu korur). Cevap **202** ve belge nesnesi (`status: "processing"`, `stage: "queued"`).
+Fields not given come **from the document's current setting** (e.g. sending only `{"contextual": true}` keeps the strategy and
+size). The response is **202** and the document object (`status: "processing"`, `stage: "queued"`).
 
-Başarısız olursa belge `ready` durumuna döner, eski parçaları ve `chunking` kaydı aynen kalır, neden
-`reindex_error` alanına yazılır.
+If it fails, the document returns to the `ready` status, its old chunks and `chunking` record stay exactly as they were, and the reason
+is written to the `reindex_error` field.
 
-| Kod | Durum |
+| Code | Condition |
 |---|---|
-| 400 | boyutun yarısını aşan örtüşme |
-| 404 | belge yok |
-| 409 | belge şu anda işleniyor; ya da saklanan dosya diskte yok |
-| 422 | alan türü ya da aralığı hatalı |
+| 400 | overlap exceeding half of the size |
+| 404 | the document does not exist |
+| 409 | the document is being processed right now; or the stored file is not on disk |
+| 422 | wrong field type or range |
 
-### `POST /api/documents/reindex` (JSON, toplu)
+### `POST /api/documents/reindex` (JSON, bulk)
 
 ```json
 {"document_ids": ["…", "…"], "strategy": "sentence", "chunk_size": 500, "chunk_overlap": 0}
 ```
 
-`document_ids` zorunludur (1–200 kimlik). İşlem **yalnızca bu listedeki** belgelere uygulanır; "tümü" ya da
-koleksiyon/etiket ile seçim bilerek yoktur (değerlendirme belgeleri yanlışlıkla yeniden parçalanmasın). Cevap **202**:
+`document_ids` is required (1–200 IDs). The operation is applied **only to the documents in this list**; selection by "all" or
+by collection/tag is deliberately absent (so that evaluation documents are not re-chunked by accident). Response **202**:
 
 ```json
 {"results": [{"document_id": "…", "result": "queued"}, {"document_id": "…", "result": "not_found"}], "queued": 1}
 ```
 
-`result`: `queued`, `not_found`, `busy` (şu anda işleniyor), `missing_file` (saklanan dosya yok).
-Liste boşsa ya da yoksa 422.
+`result`: `queued`, `not_found`, `busy` (being processed right now), `missing_file` (the stored file does not exist).
+422 if the list is empty or missing.
 
-## İlerleme ve yeniden deneme
+## Progress and retry
 
-İşleme sırası ve yüzdeleri: `queued` (0) → `extracting` / `ocr` (1–30) → `chunking` (30–40) → `embedding` (40–95)
-→ `writing` (95) → `done` (100). Hata olursa `stage: "failed"`.
+Processing order and percentages: `queued` (0) → `extracting` / `ocr` (1–30) → `chunking` (30–40) → `embedding` (40–95)
+→ `writing` (95) → `done` (100). On an error, `stage: "failed"`.
 
-- Aynı anda en fazla `INGEST_CONCURRENCY` (2) belge işlenir; fazlası `stage: "queued"` ile bekler.
-- Taranmış PDF'te OCR sayfa sayfa ilerler: `stage: "ocr"`, `stage_detail: "OCR: sayfa 7/40"`.
-- Arayüz `GET /api/documents/{id}` (ya da liste) uç noktasını `status` `processing` olduğu sürece yoklar; bir
-  saniyede bir yeterlidir (kayıt en sık 0,3 saniyede bir güncellenir).
-- Sunucu işleme sırasında kapanırsa belge `failed` olur (`error`: "Sunucu yeniden başlatıldığı için işlem yarıda
-  kaldı…"); çöken bir süreçte bu, yaşam işareti 90 saniye eskiyince yapılır.
+- At most `INGEST_CONCURRENCY` (2) documents are processed at the same time; the rest wait with `stage: "queued"`.
+- For a scanned PDF, OCR advances page by page: `stage: "ocr"`, `stage_detail: "OCR: sayfa 7/40"`.
+- The UI polls the `GET /api/documents/{id}` (or list) endpoint as long as `status` is `processing`; once a
+  second is enough (the record is updated at most once every 0.3 seconds).
+- If the server shuts down during processing the document becomes `failed` (`error`: "Sunucu yeniden başlatıldığı için işlem yarıda
+  kaldı…", "processing was interrupted because the server was restarted…"); for a crashed process this is done once the heartbeat is 90 seconds old.
 
 ### `POST /api/documents/{id}/retry`
 
-Başarısız belgeyi yüklendiği ayarlarla, saklanan dosyadan yeniden işler. Gövde yok. Cevap **202** ve belge nesnesi
+Processes a failed document again from the stored file, with the settings it was uploaded with. No body. The response is **202** and the document object
 (`status: "processing"`).
 
-| Kod | Durum |
+| Code | Condition |
 |---|---|
-| 404 | belge yok |
-| 409 | belge `failed` değil (yeni ayar denemek için `reindex` kullanın); ya da saklanan dosya yok |
+| 404 | the document does not exist |
+| 409 | the document is not `failed` (use `reindex` to try a new setting); or the stored file does not exist |
 
-## Tek belge
+## Single document
 
 ### `GET /api/documents/{id}`
 
-Belge nesnesi. 404: belge yok.
+The document object. 404: the document does not exist.
 
 ### `PATCH /api/documents/{id}` (JSON)
 
@@ -334,18 +334,18 @@ Belge nesnesi. 404: belge yok.
 {"filename": "Yeni ad.pdf", "tags": ["İK"], "metadata": {"yıl": 2026}, "collection_id": "…"}
 ```
 
-Yalnızca gönderilen alanlar değişir. `tags` ve `metadata` **bütünüyle** yenisiyle değiştirilir (birleştirilmez;
-etiketleri silmek için `[]`). Ad değiştirmek saklanan dosyayı ve parçaları etkilemez; arama sonuçlarında yeni ad
-görünür. Cevap: güncel belge nesnesi.
-Hatalar: 400 (boş ad, geçersiz etiket/üstveri), 404 (belge ya da koleksiyon yok), 422.
+Only the fields sent are changed. `tags` and `metadata` are replaced **entirely** by the new value (not merged;
+`[]` to delete the tags). Renaming does not affect the stored file or the chunks; the new name appears in the search
+results. Response: the updated document object.
+Errors: 400 (empty name, invalid tag/metadata), 404 (the document or collection does not exist), 422.
 
 ### `DELETE /api/documents/{id}`
 
-Belgeyi, parçalarını, çıkarılmış metnini ve saklanan dosyasını siler; işleniyorsa işleme iptal edilir. **204**. 404: belge yok.
+Deletes the document, its chunks, its extracted text and its stored file; if it is being processed, processing is cancelled. **204**. 404: the document does not exist.
 
 ### `GET /api/documents/{id}/text`
 
-Belgenin çıkarılmış tam metni. Parçaların `char_start` / `char_end` değerleri bu metne göredir:
+The full extracted text of the document. The `char_start` / `char_end` values of the chunks are relative to this text:
 `content == text[char_start:char_end]`.
 
 ```json
@@ -356,15 +356,15 @@ Belgenin çıkarılmış tam metni. Parçaların `char_start` / `char_end` değe
 }
 ```
 
-Sayfalar metinde `\n\n` ile birleşiktir; `pages` her sayfanın aralığını verir (`page` sayfasız türlerde `null`).
-Dalga 0'da işlenmiş belgelerde metin ilk istekte dosyadan çıkarılıp saklanır (taranmış PDF'te bu istek OCR süresi
-kadar sürebilir); o belgelerin parçalarında `char_start` / `char_end` `null`'dır, parça metni tam metinde aranarak
-bulunabilir. Hatalar: 404 (belge yok ya da metin yok), 409 (belge henüz işleniyor).
+The pages are joined in the text with `\n\n`; `pages` gives the range of each page (`page` is `null` for types without pages).
+For documents processed in wave 0 the text is extracted from the file and stored on the first request (for a scanned PDF this request can take as long as
+the OCR time); in the chunks of those documents `char_start` / `char_end` are `null`, and the chunk text can be found by searching for it
+in the full text. Errors: 404 (the document does not exist or there is no text), 409 (the document is still being processed).
 
 ### `GET /api/documents/{id}/file`
 
-Saklanan özgün dosya (`Content-Disposition: attachment; filename="<belge adı>"`). URL kaynağında indirilen sayfa
-(HTML, UTF-8), metin kaynağında yapıştırılan metin. 404: belge ya da dosya yok.
+The stored original file (`Content-Disposition: attachment; filename="<belge adı>"`, where `<belge adı>` is the document name). For the URL source, the downloaded page
+(HTML, UTF-8); for the text source, the pasted text. 404: the document or the file does not exist.
 
 ### `GET /api/documents/{id}/stats`
 
@@ -379,15 +379,15 @@ Saklanan özgün dosya (`Content-Disposition: attachment; filename="<belge adı>
 }
 ```
 
-- `chunk_length`: parça uzunluklarının (karakter) dağılımı; parça yoksa `null`.
-- `histogram`: eşit genişlikte (50'nin katı), 0'dan en uzun parçaya kadar kesintisiz kovalar; boş kovalar da gelir.
-- `chunk_char_count`: parçaların toplam uzunluğu; örtüşme yüzünden `char_count` değerinden büyük olabilir.
-  `overlap_ratio = chunk_char_count / char_count - 1` (`char_count` bilinmiyorsa `null`).
-- Token sayıları yaklaşıktır (`karakter / 4`); gerçek tokenizer çalıştırılmaz.
+- `chunk_length`: the distribution of chunk lengths (characters); `null` if there are no chunks.
+- `histogram`: equal-width buckets (a multiple of 50), contiguous from 0 to the longest chunk; empty buckets are returned too.
+- `chunk_char_count`: the total length of the chunks; because of overlap it can be larger than the `char_count` value.
+  `overlap_ratio = chunk_char_count / char_count - 1` (`null` if `char_count` is unknown).
+- Token counts are approximate (`karakter / 4`, i.e. characters / 4); a real tokenizer is not run.
 
-## Parçalar
+## Chunks
 
-Parça nesnesi (embedding dönmez):
+The chunk object (the embedding is not returned):
 
 ```json
 {
@@ -399,123 +399,123 @@ Parça nesnesi (embedding dönmez):
 }
 ```
 
-`idx` belge içindeki sıra (0'dan). `heading_path` parçanın başladığı yerde geçerli başlıklar, dıştan içe; başlık
-yoksa `[]`. `char_start` / `char_end`, `GET /api/documents/{id}/text` metnindeki aralıktır (dalga 0 parçalarında `null`).
+`idx` is the position within the document (from 0). `heading_path` is the headings in effect where the chunk starts, from outermost to innermost; `[]` if there is
+no heading. `char_start` / `char_end` are the range in the `GET /api/documents/{id}/text` text (`null` for wave 0 chunks).
 
 ### `GET /api/documents/{id}/chunks`
 
-| Sorgu parametresi | Varsayılan | Anlamı |
+| Query parameter | Default | Meaning |
 |---|---|---|
 | `limit` | 20 | 1–200 |
 | `offset` | 0 | |
-| `page` | | yalnızca bu sayfanın (slayt, çalışma sayfası) parçaları |
-| `q` | | parça metninde geçen ifade (büyük/küçük harf ayırmaz) |
+| `page` | | only the chunks of this page (slide, worksheet) |
+| `q` | | a phrase contained in the chunk text (case-insensitive) |
 
 ```json
-{"items": [parça, …], "total": 6, "limit": 20, "offset": 0,
+{"items": [chunk, …], "total": 6, "limit": 20, "offset": 0,
  "document": {"id": "…", "filename": "izin-politikasi.md", "status": "ready"}}
 ```
 
-Belge yeniden indekslenirken eski parçalar dönmeye devam eder. 404: belge yok.
+While the document is being re-indexed the old chunks continue to be returned. 404: the document does not exist.
 
 ### `GET /api/chunks/{chunk_id}?neighbors=1`
 
-Kaynak görüntüleyici için: parça ve aynı belgedeki önceki/sonraki `neighbors` (0–10, varsayılan 1) parça.
-`chunk_id`, arama sonuçlarındaki ve sohbet kaynaklarındaki `id` / `chunk_id` değeridir.
+For the source viewer: the chunk and the previous/next `neighbors` (0–10, default 1) chunks in the same document.
+`chunk_id` is the `id` / `chunk_id` value in search results and chat sources.
 
 ```json
-{"chunk": parça, "previous": [parça], "next": [parça],
+{"chunk": chunk, "previous": [chunk], "next": [chunk],
  "document": {"id": "…", "filename": "…", "status": "ready", "chunk_count": 6}}
 ```
 
-`previous` ve `next` belge sırasındadır; ilk parçada `previous`, son parçada `next` boş listedir.
-404: parça yok (belge yeniden indekslendiyse eski kimlikler de 404 verir).
+`previous` and `next` are in document order; `previous` is an empty list for the first chunk, `next` for the last chunk.
+404: the chunk does not exist (if the document has been re-indexed, the old IDs also return 404).
 
-## Koleksiyonlar
+## Collections
 
-Bir belge tek bir koleksiyondadır. Varsayılan koleksiyon (`is_default: true`, sabit kimlik
-`00000000-0000-0000-0000-000000000001`) koleksiyon seçilmeden yüklenen ve dalga 0'dan kalan belgeleri içerir;
-yeniden adlandırılabilir, silinemez.
+A document is in exactly one collection. The default collection (`is_default: true`, fixed ID
+`00000000-0000-0000-0000-000000000001`) contains the documents uploaded without choosing a collection and those left over from wave 0;
+it can be renamed but cannot be deleted.
 
-Koleksiyon nesnesi:
+The collection object:
 
 ```json
 {"id": "…", "name": "Sözleşmeler", "description": "", "is_default": false,
  "created_at": "2026-12-26T09:10:00+00:00", "document_count": 4, "chunk_count": 57}
 ```
 
-| Uç nokta | Gövde / parametre | Cevap |
+| Endpoint | Body / parameter | Response |
 |---|---|---|
-| `GET /api/collections` | | koleksiyon listesi; önce varsayılan, sonra ada göre |
-| `POST /api/collections` | `{"name": "…", "description": "…"}` (`name` 1–100 karakter) | **201**, koleksiyon |
-| `GET /api/collections/{id}` | | koleksiyon |
-| `PATCH /api/collections/{id}` | `{"name": "…", "description": "…"}` (ikisi de isteğe bağlı) | koleksiyon |
+| `GET /api/collections` | | list of collections; the default first, then by name |
+| `POST /api/collections` | `{"name": "…", "description": "…"}` (`name` 1–100 characters) | **201**, the collection |
+| `GET /api/collections/{id}` | | the collection |
+| `PATCH /api/collections/{id}` | `{"name": "…", "description": "…"}` (both optional) | the collection |
 | `POST /api/collections/{id}/documents` | `{"document_ids": ["…"]}` (1–1000) | `{"moved": 2, "missing": ["…"]}` |
-| `DELETE /api/collections/{id}` | `?documents=move\|delete`, `&target_collection_id=…` | aşağıya bakın |
+| `DELETE /api/collections/{id}` | `?documents=move\|delete`, `&target_collection_id=…` | see below |
 
-- Ad büyük/küçük harf ayırmadan tekildir: aynı adla oluşturma ya da yeniden adlandırma **409**.
-- Belge taşıma: belgeler bu koleksiyona alınır (eskisinden çıkar). Bulunamayan kimlikler `missing` içinde döner,
-  diğerleri yine taşınır. Varsayılana geri almak için varsayılan koleksiyonun kimliği kullanılır. Tek belge için
-  `PATCH /api/documents/{id}` ile `collection_id` göndermek de aynıdır.
-- Koleksiyondaki belgeleri listelemek: `GET /api/documents?collection_id=…`.
+- The name is unique, case-insensitively: creating or renaming with an existing name gives **409**.
+- Moving documents: the documents are put into this collection (and leave their old one). IDs that are not found are returned in `missing`,
+  the others are still moved. To move documents back to the default, use the ID of the default collection. For a single document,
+  sending `collection_id` with `PATCH /api/documents/{id}` does the same.
+- Listing the documents in a collection: `GET /api/documents?collection_id=…`.
 
-### Silme
+### Deleting
 
 `DELETE /api/collections/{id}?documents=move&target_collection_id=…`
 
-Koleksiyonda belge varsa belgelere ne olacağı **açıkça** seçilmelidir:
+If the collection contains documents, what happens to them must be chosen **explicitly**:
 
-| `documents` | Sonuç |
+| `documents` | Result |
 |---|---|
-| verilmedi | koleksiyon boşsa silinir; doluysa **409** (`Koleksiyonda 4 belge var. Belgelere ne olacağını seçin: …`) |
-| `move` | belgeler `target_collection_id` koleksiyonuna, verilmezse varsayılana taşınır |
-| `delete` | belgeler parçaları ve dosyalarıyla birlikte **kalıcı olarak** silinir |
+| not given | the collection is deleted if it is empty; if it is not empty, **409** (`Koleksiyonda 4 belge var. Belgelere ne olacağını seçin: …`, "the collection has 4 documents; choose what happens to them: …") |
+| `move` | the documents are moved to the `target_collection_id` collection, or to the default if it is not given |
+| `delete` | the documents are deleted **permanently**, together with their chunks and files |
 
-Cevap 200: `{"deleted_collection": "…", "documents_moved": 4, "documents_deleted": 0}`.
-Hatalar: 404 (koleksiyon ya da hedef yok), 409 (varsayılan koleksiyon silinemez; dolu koleksiyonda seçim yok),
-400 (hedef, silinen koleksiyonun kendisi), 422 (`documents` değeri geçersiz).
+Response 200: `{"deleted_collection": "…", "documents_moved": 4, "documents_deleted": 0}`.
+Errors: 404 (the collection or the target does not exist), 409 (the default collection cannot be deleted; no choice made for a non-empty collection),
+400 (the target is the collection being deleted), 422 (invalid `documents` value).
 
-### Koleksiyonla arama
+### Searching by collection
 
-Arama ve sohbet belge kimlikleriyle süzer (`document_ids`). Arayüz bir koleksiyonda aramak için ya
-`GET /api/documents?collection_id=…` ile kimlikleri alıp gönderir ya da sohbet tarafının sunduğu koleksiyon
-seçeneğini kullanır (sohbet API belgesine bakın).
+Search and chat filter by document IDs (`document_ids`). To search in a collection, the UI either
+fetches the IDs with `GET /api/documents?collection_id=…` and sends them, or uses the collection option
+offered by the chat side (see the chat API document).
 
-## Diğer modüller için Python yardımcıları
+## Python helpers for other modules
 
 ```python
 from app.ingest.collections import DEFAULT_COLLECTION_ID, document_ids_for_collection
 
-ids = await document_ids_for_collection(collection_id)                    # list[UUID], yeniden eskiye
-ids = await document_ids_for_collection(collection_id, ready_only=True)   # yalnızca işlenmesi bitmiş belgeler
+ids = await document_ids_for_collection(collection_id)                    # list[UUID], newest first
+ids = await document_ids_for_collection(collection_id, ready_only=True)   # only documents that have finished processing
 options = RagOptions(document_ids=ids)
 ```
 
-`collection_id` `UUID` ya da metin olabilir (geçersiz metin `ValueError`). Koleksiyon boşsa **ya da yoksa** boş liste
-döner; `RagOptions.document_ids=[]` "sonuç yok" demektir (`None` "tüm belgeler"), yani olmayan bir koleksiyon
-yanlışlıkla tüm belgelerde aramaya dönüşmez. Var olup olmadığını ayırt etmek için
-`await app.ingest.collections.get_collection(collection_id)` (`None` ise yok).
+`collection_id` can be a `UUID` or a string (an invalid string raises `ValueError`). If the collection is empty **or does not exist**, an empty list
+is returned; `RagOptions.document_ids=[]` means "no results" (`None` means "all documents"), so a non-existent collection
+does not accidentally turn into a search over all documents. To tell whether it exists, use
+`await app.ingest.collections.get_collection(collection_id)` (`None` means it does not exist).
 
-## Veritabanı (migration `0020_ingestion.sql`)
+## Database (migration `0020_ingestion.sql`)
 
 - `collections (id, name, description, is_default, created_at)`.
 - `documents`: `collection_id`, `content_hash`, `source_type`, `source_url`, `file_type`, `tags text[]`,
   `metadata jsonb`, `chunking jsonb`, `stage`, `progress`, `stage_detail`, `heartbeat_at`, `char_count`,
-  `reindex_error`, `processed_at`, `updated_at` eklendi.
-- `chunks`: `heading_path text[]`, `char_start`, `char_end`, `metadata jsonb` eklendi. Var olan sütunlar
-  (`id, document_id, idx, page, content, embedding, tsv`) aynıdır; `chunks` doğruluk kaynağı olmaya devam eder.
-- `document_pages (document_id, idx, page, char_start, content)`: çıkarılmış sayfa metinleri.
+  `reindex_error`, `processed_at`, `updated_at` were added.
+- `chunks`: `heading_path text[]`, `char_start`, `char_end`, `metadata jsonb` were added. The existing columns
+  (`id, document_id, idx, page, content, embedding, tsv`) are unchanged; `chunks` remains the source of truth.
+- `document_pages (document_id, idx, page, char_start, content)`: the extracted page texts.
 
-## Ayarlar (ortam değişkenleri)
+## Settings (environment variables)
 
-| Değişken | Varsayılan | Anlamı |
+| Variable | Default | Meaning |
 |---|---|---|
-| `CHUNK_SIZE`, `CHUNK_OVERLAP` | 1200, 200 | ayar verilmeyen yüklemelerin parçalama boyutu ve örtüşmesi |
-| `MAX_UPLOAD_MB` | 50 | dosya başına yükleme sınırı |
-| `INGEST_CONCURRENCY` | 2 | aynı anda işlenen belge sayısı (süreç başına) |
-| `URL_FETCH_TIMEOUT` | 20 | URL indirme için toplam süre (saniye) |
-| `URL_MAX_MB` | 10 | URL'den indirilen sayfanın (açılmış) boyut sınırı |
-| `OCR_LANGUAGES` | `tur+eng` | Tesseract dilleri |
+| `CHUNK_SIZE`, `CHUNK_OVERLAP` | 1200, 200 | chunk size and overlap for uploads where no setting is given |
+| `MAX_UPLOAD_MB` | 50 | upload limit per file |
+| `INGEST_CONCURRENCY` | 2 | number of documents processed at the same time (per process) |
+| `URL_FETCH_TIMEOUT` | 20 | total time for a URL download (seconds) |
+| `URL_MAX_MB` | 10 | size limit of the (decompressed) page downloaded from a URL |
+| `OCR_LANGUAGES` | `tur+eng` | Tesseract languages |
 
-`CHUNK_SIZE` ve `CHUNK_OVERLAP` dışındakiler `docker-compose.yml` içinde `backend` servisine aktarılmaz;
-değiştirmek için servisin `environment` bölümüne eklenmelidir.
+Apart from `CHUNK_SIZE` and `CHUNK_OVERLAP`, these are not passed to the `backend` service in `docker-compose.yml`;
+to change them they must be added to the service's `environment` section.

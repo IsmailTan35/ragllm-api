@@ -1,47 +1,47 @@
-# Değerlendirme API'si
+# Evaluation API
 
-Önek: `/api/evaluation`. Kod: `app/routers/evaluation.py`, mantık: `app/evaluation/`. Kimlik doğrulama yok.
+Prefix: `/api/evaluation`. Code: `app/routers/evaluation.py`, logic: `app/evaluation/`. No authentication.
 
-Kavramlar:
+Concepts:
 
-- **Veri kümesi** (`dataset`): JSONL'den içe aktarılan soru listesi.
-- **Çalıştırma** (`run`): bir veri kümesinin bir `RagOptions` yapılandırmasıyla ölçülmesi. Arka planda yürür; aynı anda tek çalıştırma işlenir (GPU ortak), diğerleri kuyrukta bekler.
-- **Sonuç** (`result`): bir çalıştırmadaki tek sorunun kaydı (getirilen parçalar, cevap, ölçümler).
-- **Deney** (`experiment`): aynı veri kümesinde sırayla çalıştırılan yapılandırma listesi; her yapılandırma bir çalıştırmadır.
+- **Dataset** (`dataset`): a list of questions imported from JSONL.
+- **Run** (`run`): measuring one dataset with one `RagOptions` configuration. It runs in the background; only one run is processed at a time (the GPU is shared), the others wait in the queue.
+- **Result** (`result`): the record of a single question in a run (retrieved chunks, answer, measurements).
+- **Experiment** (`experiment`): a list of configurations run one after another on the same dataset; each configuration is a run.
 
-Hata cevapları FastAPI biçimindedir: `{"detail": "..."}` (422 doğrulama hatalarında `detail` bir liste de olabilir). Tarihler ISO 8601 (UTC), süreler milisaniyedir.
+Error responses are in FastAPI format: `{"detail": "..."}` (for 422 validation errors `detail` can also be a list). Dates are ISO 8601 (UTC), durations are in milliseconds.
 
-Oran alanları her yerde aynı biçimdedir: `{"rate": 0.9, "count": 27, "total": 30}` (ölçülemediyse `null`). Ortalamalar düz sayıdır (`"mrr": 0.95`).
+Rate fields have the same shape everywhere: `{"rate": 0.9, "count": 27, "total": 30}` (`null` if it could not be measured). Averages are plain numbers (`"mrr": 0.95`).
 
-## Uç noktalar
+## Endpoints
 
-| Yöntem | Yol | İş |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/options` | Form kurmak için: `RagOptions` şeması ve varsayılanları, soru türleri, hata etiketleri |
-| GET | `/datasets` | Veri kümelerini listele |
-| POST | `/datasets/import` | JSONL içe aktar |
-| GET | `/datasets/{id}` | Veri kümesi ve soruları |
-| GET | `/datasets/{id}/export` | Soruları JSONL olarak indir |
-| DELETE | `/datasets/{id}` | Veri kümesini sil |
-| POST | `/runs` | Çalıştırma başlat |
-| GET | `/runs` | Çalıştırmaları listele |
-| GET | `/runs/{id}` | Durum, ilerleme, özet metrikler |
-| GET | `/runs/{id}/results` | Soru bazında sonuçlar |
-| POST | `/runs/{id}/cancel` | İptal et |
-| DELETE | `/runs/{id}` | Sil |
-| GET | `/runs/{id}/export?format=json\|markdown` | Dışa aktar |
-| GET | `/compare?base=&candidate=` | İki çalıştırmayı karşılaştır |
-| GET | `/compare/export?base=&candidate=&format=markdown\|json` | Karşılaştırmayı dışa aktar |
-| POST | `/experiments` | Deney matrisi başlat |
-| GET | `/experiments` | Deneyleri listele |
-| GET | `/experiments/{id}` | Deneyin özet tablosu |
-| POST | `/experiments/{id}/cancel` | Deneyin bekleyen ve süren çalıştırmalarını iptal et |
-| DELETE | `/experiments/{id}` | Deneyi çalıştırmalarıyla sil |
-| GET | `/experiments/{id}/export?format=json\|markdown` | Dışa aktar |
+| GET | `/options` | For building forms: the `RagOptions` schema and defaults, question types, error tags |
+| GET | `/datasets` | List datasets |
+| POST | `/datasets/import` | Import JSONL |
+| GET | `/datasets/{id}` | A dataset and its questions |
+| GET | `/datasets/{id}/export` | Download the questions as JSONL |
+| DELETE | `/datasets/{id}` | Delete a dataset |
+| POST | `/runs` | Start a run |
+| GET | `/runs` | List runs |
+| GET | `/runs/{id}` | Status, progress, summary metrics |
+| GET | `/runs/{id}/results` | Per-question results |
+| POST | `/runs/{id}/cancel` | Cancel |
+| DELETE | `/runs/{id}` | Delete |
+| GET | `/runs/{id}/export?format=json\|markdown` | Export |
+| GET | `/compare?base=&candidate=` | Compare two runs |
+| GET | `/compare/export?base=&candidate=&format=markdown\|json` | Export the comparison |
+| POST | `/experiments` | Start an experiment grid |
+| GET | `/experiments` | List experiments |
+| GET | `/experiments/{id}` | The experiment's summary table |
+| POST | `/experiments/{id}/cancel` | Cancel the experiment's queued and running runs |
+| DELETE | `/experiments/{id}` | Delete the experiment together with its runs |
+| GET | `/experiments/{id}/export?format=json\|markdown` | Export |
 
 ---
 
-## Seçenekler
+## Options
 
 ### `GET /api/evaluation/options`
 
@@ -56,17 +56,17 @@ Oran alanları her yerde aynı biçimdedir: `{"rate": 0.9, "count": 27, "total":
 }
 ```
 
-`rag_options_schema`, `app.rag.pipeline.RagOptions` sınıfının JSON şemasıdır; arama hattına yeni bir seçenek eklendiğinde burada kendiliğinden görünür. Çalıştırma ve deney isteklerindeki `options` / `configs` / `grid` alanları bu şemadaki alan adlarını kullanır.
+`rag_options_schema` is the JSON schema of the `app.rag.pipeline.RagOptions` class; when a new option is added to the retrieval pipeline it appears here automatically. The `options` / `configs` / `grid` fields in run and experiment requests use the field names in this schema.
 
 ---
 
-## Veri kümeleri
+## Datasets
 
-Soru satırının alanları (`question`, `expected_file`, `expected_files`, `expected_answer`, `type`, `lang`, `answerable`, `key_facts`, `evidence`, `id`) için bkz. [eval/README.md](../../eval/README.md).
+For the fields of a question line (`question`, `expected_file`, `expected_files`, `expected_answer`, `type`, `lang`, `answerable`, `key_facts`, `evidence`, `id`) see [eval/README.md](../../eval/README.md).
 
 ### `POST /api/evaluation/datasets/import`
 
-İstek (`jsonl` ya da `questions` alanlarından tam olarak biri):
+Request (exactly one of the `jsonl` or `questions` fields):
 
 ```json
 {
@@ -77,15 +77,15 @@ Soru satırının alanları (`question`, `expected_file`, `expected_files`, `exp
 }
 ```
 
-| Alan | Tür | Anlamı |
+| Field | Type | Meaning |
 |---|---|---|
-| `name` | metin, zorunlu | Benzersiz ad |
-| `description` | metin | Açıklama |
-| `jsonl` | metin | Dosyanın içeriği (satır başına bir JSON nesnesi; boş satırlar atlanır) |
-| `questions` | nesne listesi | `jsonl` yerine hazır nesneler |
-| `replace` | mantıksal | Aynı adda küme varsa soruları değiştir (eski çalıştırmalar ve sonuçları kalır) |
+| `name` | string, required | Unique name |
+| `description` | string | Description |
+| `jsonl` | string | The content of the file (one JSON object per line; empty lines are skipped) |
+| `questions` | list of objects | Ready-made objects instead of `jsonl` |
+| `replace` | boolean | If a dataset with the same name exists, replace its questions (old runs and their results remain) |
 
-Cevap `201`:
+Response `201`:
 
 ```json
 {
@@ -100,15 +100,15 @@ Cevap `201`:
 }
 ```
 
-Hatalar: `409` aynı ad var ve `replace` verilmemiş; `422` geçersiz satır (mesaj satır numarasını içerir: `satır 2: geçersiz JSON (...)`, `satır 5: \`question\` boş olamaz`), soru yok, ya da `jsonl`/`questions` ikisi birden verilmiş/hiçbiri verilmemiş. En fazla 2000 soru.
+Errors: `409` the name already exists and `replace` was not given; `422` invalid line (the message includes the line number: `satır 2: geçersiz JSON (...)` ("line 2: invalid JSON"), `satır 5: \`question\` boş olamaz` ("line 5: `question` cannot be empty")), no questions, or both of `jsonl`/`questions` were given or neither was. At most 2000 questions.
 
 ### `GET /api/evaluation/datasets`
 
-Yeniden eskiye, yukarıdaki nesnelerin listesi (`questions` olmadan).
+A list of the objects above, newest first (without `questions`).
 
 ### `GET /api/evaluation/datasets/{id}`
 
-Yukarıdaki alanlar ve `questions`:
+The fields above plus `questions`:
 
 ```json
 {
@@ -136,19 +136,19 @@ Yukarıdaki alanlar ve `questions`:
 }
 ```
 
-`404` küme yok.
+`404` the dataset does not exist.
 
 ### `GET /api/evaluation/datasets/{id}/export`
 
-`application/x-ndjson`; içe aktarılabilir (ve eski betiğin de okuyabildiği) JSONL. `404` küme yok.
+`application/x-ndjson`; JSONL that can be imported again (and that the old script can also read). `404` the dataset does not exist.
 
 ### `DELETE /api/evaluation/datasets/{id}`
 
-`204`. Kümenin çalıştırmaları **silinmez** (`dataset_id` boşalır, `dataset_name` kalır; sorular sonuç satırlarında saklıdır). `409` kümede süren bir çalıştırma var; `404` küme yok.
+`204`. The dataset's runs are **not deleted** (`dataset_id` is cleared, `dataset_name` remains; the questions are stored in the result rows). `409` the dataset has a run in progress; `404` the dataset does not exist.
 
 ---
 
-## Çalıştırmalar
+## Runs
 
 ### `POST /api/evaluation/runs`
 
@@ -166,23 +166,23 @@ Yukarıdaki alanlar ve `questions`:
 }
 ```
 
-| Alan | Varsayılan | Anlamı |
+| Field | Default | Meaning |
 |---|---|---|
-| `dataset_id` | zorunlu | Veri kümesi |
-| `name` | seçeneklerin özeti | Listelerde görünen ad |
-| `options` | `{}` | `RagOptions` alanları (sözlük). Verilmeyenler sunucu varsayılanına düşer |
-| `with_answers` | `false` | `false`: yalnızca arama (hızlı, LLM yok). `true`: cevap üretilir, cevap kalitesi ölçülür |
-| `judge` | `true` | `with_answers` açıkken LLM hakemi de çalışsın mı (kapalıyken yalnızca kural kontrolleri) |
-| `judge_model` | `LLM_MODEL` | Hakem modeli (Ollama'da indirilmiş olmalı) |
-| `limit` | yok | Yalnızca ilk N soru |
-| `question_types` | yok | Yalnızca bu türler |
-| `scope_to_dataset` | `false` | Aramayı, kümenin beklenen belgeleriyle sınırlar (`options.document_ids` doldurulur). Veritabanında başka belgeler varken ölçümü karşılaştırılabilir tutar |
+| `dataset_id` | required | The dataset |
+| `name` | a summary of the options | The name shown in lists |
+| `options` | `{}` | `RagOptions` fields (a dictionary). Those not given fall back to the server default |
+| `with_answers` | `false` | `false`: retrieval only (fast, no LLM). `true`: an answer is generated and answer quality is measured |
+| `judge` | `true` | Whether the LLM judge also runs when `with_answers` is on (when off, only the rule checks) |
+| `judge_model` | `LLM_MODEL` | The judge model (must be downloaded in Ollama) |
+| `limit` | none | Only the first N questions |
+| `question_types` | none | Only these types |
+| `scope_to_dataset` | `false` | Restricts retrieval to the dataset's expected documents (`options.document_ids` is filled in). Keeps the measurement comparable when the database contains other documents |
 
-Cevap `202`: çalıştırma nesnesi (aşağıda), `status: "queued"`.
+Response `202`: the run object (below), `status: "queued"`.
 
-Hatalar: `404` küme yok; `422` `options` içinde `RagOptions`'ta olmayan alan (`RagOptions içinde olmayan seçenek: x (geçerli alanlar: ...)`) ya da geçersiz değer, seçime uyan soru yok, `scope_to_dataset` açık ama beklenen belgelerin hiçbiri yüklü değil.
+Errors: `404` the dataset does not exist; `422` a field in `options` that is not in `RagOptions` (`RagOptions içinde olmayan seçenek: x (geçerli alanlar: ...)` ("option not in RagOptions: x (valid fields: ...)")) or an invalid value, no question matches the selection, `scope_to_dataset` is on but none of the expected documents is uploaded.
 
-### Çalıştırma nesnesi
+### Run object
 
 ```json
 {
@@ -213,18 +213,18 @@ Hatalar: `404` küme yok; `422` `options` içinde `RagOptions`'ta olmayan alan (
 }
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `status` | `queued` → `running` → `completed` \| `failed` \| `cancelled`; deney matrisinde atlanan yapılandırma `skipped` |
-| `options` | Çözülmüş `RagOptions` (tüm alanlar, varsayılanlar doldurulmuş) |
-| `requested_options` | İstekte verilen hali |
-| `models` | Kullanılan modeller; yalnızca arama çalıştırmasında `llm` ve `judge` `null` |
-| `progress` | İşlenen / toplam soru. Her sorudan sonra güncellenir; yoklama (polling) ile izlenir |
-| `summary` | Listeler için birkaç ana sayı (aşağıda); sonuç yokken `null` |
-| `metrics` | Tam özet (aşağıda). `GET /runs` listesinde `null` gelir, `GET /runs/{id}` içinde doludur |
-| `fingerprint` | Getirilen parça kimliklerinin özeti. İki çalıştırmada aynıysa arama sonuçları birebir aynıdır |
-| `error` | `failed` durumunda hata, `skipped` durumunda atlama nedeni |
-| `duration_ms` | Başlangıçtan bitişe duvar saati süresi |
+| `status` | `queued` → `running` → `completed` \| `failed` \| `cancelled`; a configuration skipped in an experiment grid is `skipped` |
+| `options` | The resolved `RagOptions` (all fields, defaults filled in) |
+| `requested_options` | As given in the request |
+| `models` | The models used; in a retrieval-only run `llm` and `judge` are `null` |
+| `progress` | Processed / total questions. Updated after every question; followed by polling |
+| `summary` | A few headline numbers for lists (below); `null` when there are no results |
+| `metrics` | The full summary (below). It is `null` in the `GET /runs` list and filled in `GET /runs/{id}` |
+| `fingerprint` | A hash of the retrieved chunk IDs. If it is the same in two runs, the retrieval results are identical |
+| `error` | The error in the `failed` status, the reason for skipping in the `skipped` status |
+| `duration_ms` | Wall-clock time from start to finish |
 
 `summary`:
 
@@ -243,7 +243,7 @@ Hatalar: `404` küme yok; `422` `options` içinde `RagOptions`'ta olmayan alan (
 }
 ```
 
-### `metrics` (tam özet)
+### `metrics` (full summary)
 
 ```json
 {
@@ -290,49 +290,49 @@ Hatalar: `404` küme yok; `422` `options` içinde `RagOptions`'ta olmayan alan (
   "errors": {"wrong_citation": 9, "wrong_fact": 5, "retrieval_miss": 3, "unfaithful": 3},
   "pipeline_notes": {"rerank.error: Reranker servisine ulaşılamıyor": 60},
   "by_type": {
-    "multi_doc": {"count": 8, "retrieval": {"...": "yukarıdaki retrieval ile aynı alanlar"}, "answers": {"...": "yukarıdaki answers ile aynı alanlar"}}
+    "multi_doc": {"count": 8, "retrieval": {"...": "same fields as retrieval above"}, "answers": {"...": "same fields as answers above"}}
   }
 }
 ```
 
-(Sayılar örnek amaçlıdır; ölçülmüş değerler için bkz. [docs/evaluation-baseline.md](../evaluation-baseline.md).)
+(The numbers are for illustration; for measured values see [docs/evaluation-baseline.md](../evaluation-baseline.md).)
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `retrieval` | Beklenen belgesi olan sorular üzerinden. Hiçbiri yoksa `null`. `hit_at_k` içindeki K, `k` alanıdır |
-| `retrieval.recall` | Beklenen belgelerden ilk K içinde bulunanların ortalama oranı (çok belgeli sorular için) |
-| `retrieval.context_has_answer` | Parça düzeyi: sorunun tüm `evidence` alıntıları ilk K parçada (alıntı yoksa tüm beklenen belgeler) |
-| `answers` | Yalnızca `with_answers` çalıştırmalarında; yoksa `null` |
-| `answers.accuracy` | Nihai doğruluk: anahtar bilgi varsa kural, yoksa hakem; cevapsız soruda çekimser kalmak |
-| `answers.facts_accuracy` | Kural: referanstaki sayı/kod/ifadelerin hepsi cevapta var |
-| `answers.judge_accuracy`, `judge_score` | Hakemin `correct` dediği oran; puan ortalaması (`correct`=1, `partial`=0,5) |
-| `answers.faithfulness` | Hakem: cevap getirilen bağlama sadık |
-| `answers.grounded_numbers` | Kural: cevaptaki tüm sayılar getirilen parçalarda geçiyor |
-| `answers.citation_rate` / `citation_accuracy` / `citation_precision` | Kaynak gösterilen cevaplar / atıf o bilgiyi içeren parçayı gösteriyor / atıf yapılan parçalardan cevabı içerenlerin ortalama oranı |
-| `answers.abstention` | Cevapsız sorularda "belgelerde yok" denen oran |
-| `answers.false_abstention` | Cevaplanabilir soruda yanlış yere "belgelerde yok" denen oran |
-| `answers.language_match` | Cevap dili = soru dili (dili saptanamayan kısa cevaplar ölçülmez) |
-| `answers.retrieval_ok_answer_wrong` / `retrieval_ok` | Bağlam cevabı içerdiği halde cevabın yanlış olduğu soru sayısı / bağlamın cevabı içerdiği soru sayısı |
-| `latency` | Hattın yazdığı her süre anahtarı için p50, p95, ortalama ve ölçüm sayısı. Yeni aşamalar (`rerank_ms`, `expand_ms`...) kendiliğinden görünür |
-| `errors` | Hata etiketi → soru sayısı (etiketler `GET /options` içinde) |
-| `pipeline_notes` | Hattın ize bıraktığı hata/atlama notları → soru sayısı. Bir seçenek istendiği halde uygulanmadıysa (ör. reranker servisi kapalı) burada görünür |
-| `by_type` | Soru türü → `{count, retrieval, answers}` (aynı alanlar) |
+| `retrieval` | Over the questions that have an expected document. `null` if there are none. The K in `hit_at_k` is the `k` field |
+| `retrieval.recall` | The average share of the expected documents found in the top K (for multi-document questions) |
+| `retrieval.context_has_answer` | Chunk level: all of the question's `evidence` quotes are in the top K chunks (if there are no quotes, all expected documents) |
+| `answers` | Only in `with_answers` runs; otherwise `null` |
+| `answers.accuracy` | Final accuracy: the rule if there are key facts, otherwise the judge; abstaining on an unanswerable question |
+| `answers.facts_accuracy` | Rule: all the numbers/codes/phrases in the reference are in the answer |
+| `answers.judge_accuracy`, `judge_score` | The share the judge called `correct`; the average score (`correct`=1, `partial`=0.5) |
+| `answers.faithfulness` | Judge: the answer is faithful to the retrieved context |
+| `answers.grounded_numbers` | Rule: all the numbers in the answer appear in the retrieved chunks |
+| `answers.citation_rate` / `citation_accuracy` / `citation_precision` | Answers that cite a source / the citation points to the chunk containing that fact / the average share of the cited chunks that contain the answer |
+| `answers.abstention` | The share of unanswerable questions answered with "not in the documents" |
+| `answers.false_abstention` | The share of answerable questions wrongly answered with "not in the documents" |
+| `answers.language_match` | Answer language = question language (short answers whose language cannot be detected are not measured) |
+| `answers.retrieval_ok_answer_wrong` / `retrieval_ok` | The number of questions where the answer was wrong even though the context contained the answer / the number of questions where the context contained the answer |
+| `latency` | p50, p95, mean and the number of measurements for every timing key the pipeline writes. New stages (`rerank_ms`, `expand_ms`...) appear automatically |
+| `errors` | Error tag → number of questions (the tags are in `GET /options`) |
+| `pipeline_notes` | Error/skip notes the pipeline left in the trace → number of questions. If an option was requested but not applied (e.g. the reranker service is down) it shows up here |
+| `by_type` | Question type → `{count, retrieval, answers}` (the same fields) |
 
 ### `GET /api/evaluation/runs`
 
-Sorgu: `limit` (1–200, varsayılan 20), `offset`, `dataset_id`, `experiment_id`, `status`.
+Query: `limit` (1–200, default 20), `offset`, `dataset_id`, `experiment_id`, `status`.
 
 ```json
-{"items": [{"...": "çalıştırma nesnesi; metrics null, summary dolu"}], "total": 14, "limit": 20, "offset": 0}
+{"items": [{"...": "run object; metrics null, summary filled"}], "total": 14, "limit": 20, "offset": 0}
 ```
 
 ### `GET /api/evaluation/runs/{id}`
 
-Çalıştırma nesnesi, `metrics` dolu. İlerlemeyi izlemek için bu uç nokta yoklanır (ör. saniyede bir); `status` `queued`/`running` dışına çıkınca biter. `404` çalıştırma yok.
+The run object, with `metrics` filled. To follow progress, poll this endpoint (e.g. once a second); it is finished when `status` is no longer `queued`/`running`. `404` the run does not exist.
 
 ### `GET /api/evaluation/runs/{id}/results`
 
-Sorgu: `only_failed=true` (yalnızca hata etiketi olan sorular), `question_type=multi_doc`, `include_content=false` (parça metinlerini çıkarır; liste görünümü için).
+Query: `only_failed=true` (only questions that have an error tag), `question_type=multi_doc`, `include_content=false` (removes the chunk texts; for the list view).
 
 ```json
 {
@@ -393,43 +393,43 @@ Sorgu: `only_failed=true` (yalnızca hata etiketi olan sorular), `question_type=
 }
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `position` | Sorunun veri kümesindeki sırası (1 tabanlı) |
-| `question_data` | Sorunun çalıştırma anındaki hali (küme sonradan değişse/silinse de kalır) |
-| `hits` | Modele verilen sırayla parçalar; `n`, cevaptaki `[n]` atıf numarasıdır. Arama hattının eklediği tüm sayısal alanlar (ör. `rerank_score`) korunur |
-| `answer` | Üretilen cevap; yalnızca arama çalıştırmasında `null` |
-| `extra` | Hattın o sorudaki iz verisi (`Trace.extra`): reranker durumu, genişletilmiş sorgular, vektör deposu... |
-| `retrieval` | Sorunun arama ölçümleri; beklenen belgesi olmayan (cevapsız) soruda `null`. `rank: null` = bulunamadı |
-| `answer_metrics` | Cevap ölçümleri; cevap üretilmediyse `null` |
-| `answer_metrics.correct` | Nihai karar (`true` / `false` / `null` = ölçülemedi) |
-| `answer_metrics.facts` | Kural kontrolü; anahtar bilgisi olmayan ya da cevapsız soruda `null`. `missing`: cevapta bulunamayanlar |
-| `answer_metrics.citations` | `cited`: atıf numaraları; `invalid`: aralık dışı numaralar; `precision`: atıf yapılan parçalardan cevabı içerenlerin oranı; `fact_support`: cevapta geçen anahtar bilgilerden kaçı doğru parçaya bağlanmış; `ok`: atıflar doğru mu (`null` = ölçülemez) |
-| `answer_metrics.ungrounded_numbers` | Cevapta olup getirilen parçaların hiçbirinde geçmeyen sayılar |
-| `answer_metrics.judge` | Hakem kararları ve tek cümlelik gerekçeleri. `correctness.verdict`: `correct` \| `partial` \| `incorrect` \| `abstained`; `faithfulness.verdict`: `faithful` \| `partial` \| `unfaithful`. Hakem çalışmadıysa `null`; `by_rule: true` ise karar hakeme sorulmadan kuralla verilmiştir |
-| `error_tags` | Hata etiketleri; boş liste = sorun yok. İlk etiket asıl nedendir |
-| `error` | Soru çalıştırılamadıysa hata metni |
+| `position` | The question's position in the dataset (1-based) |
+| `question_data` | The question as it was at run time (it remains even if the dataset is later changed or deleted) |
+| `hits` | The chunks in the order given to the model; `n` is the `[n]` citation number in the answer. All numeric fields added by the retrieval pipeline (e.g. `rerank_score`) are preserved |
+| `answer` | The generated answer; `null` in a retrieval-only run |
+| `extra` | The pipeline's trace data for that question (`Trace.extra`): reranker status, expanded queries, vector store... |
+| `retrieval` | The question's retrieval measurements; `null` for a question with no expected document (unanswerable). `rank: null` = not found |
+| `answer_metrics` | Answer measurements; `null` if no answer was generated |
+| `answer_metrics.correct` | The final verdict (`true` / `false` / `null` = could not be measured) |
+| `answer_metrics.facts` | The rule check; `null` for a question with no key facts or an unanswerable one. `missing`: those not found in the answer |
+| `answer_metrics.citations` | `cited`: the citation numbers; `invalid`: out-of-range numbers; `precision`: the share of the cited chunks that contain the answer; `fact_support`: how many of the key facts that appear in the answer are attached to the correct chunk; `ok`: whether the citations are correct (`null` = cannot be measured) |
+| `answer_metrics.ungrounded_numbers` | Numbers that are in the answer but appear in none of the retrieved chunks |
+| `answer_metrics.judge` | The judge's verdicts and their one-sentence reasons. `correctness.verdict`: `correct` \| `partial` \| `incorrect` \| `abstained`; `faithfulness.verdict`: `faithful` \| `partial` \| `unfaithful`. `null` if the judge did not run; if `by_rule: true`, the verdict was reached by rule without asking the judge |
+| `error_tags` | Error tags; an empty list = no problem. The first tag is the main cause |
+| `error` | The error text if the question could not be run |
 
 ### `POST /api/evaluation/runs/{id}/cancel`
 
-Kuyruktaki çalıştırma hemen `cancelled` olur. Çalışan çalıştırma, süren LLM çağrısı kesilerek durdurulur; o ana kadar yazılmış sonuçlar ve bunların özeti (`metrics`) kalır. Cevap: çalıştırma nesnesi (durum kısa bir süre daha `running` görünebilir; `cancel_requested: true`). `409` çalıştırma zaten bitmiş; `404` yok.
+A queued run becomes `cancelled` immediately. A running run is stopped by interrupting the LLM call in progress; the results written up to that point and their summary (`metrics`) remain. Response: the run object (the status may still show `running` for a short while; `cancel_requested: true`). `409` the run has already finished; `404` it does not exist.
 
 ### `DELETE /api/evaluation/runs/{id}`
 
-`204`; sonuçlarıyla birlikte siler. `409` çalıştırma sürüyor (önce iptal edin); `404` yok.
+`204`; deletes it together with its results. `409` the run is in progress (cancel it first); `404` it does not exist.
 
 ### `GET /api/evaluation/runs/{id}/export?format=json|markdown`
 
-- `json` (varsayılan): `{"run": <çalıştırma nesnesi>, "results": [<sonuç>...]}`, dosya olarak (`Content-Disposition: attachment`).
-- `markdown`: okunabilir rapor (`text/markdown`): üst bilgi, arama metrikleri, cevap kalitesi, soru türü kırılımı, aşama gecikmeleri, hata türleri ve örnekleri, soru bazında tablo.
+- `json` (default): `{"run": <çalıştırma nesnesi>, "results": [<sonuç>...]}` (`<çalıştırma nesnesi>` = the run object, `<sonuç>` = a result), as a file (`Content-Disposition: attachment`).
+- `markdown`: a readable report (`text/markdown`): header, retrieval metrics, answer quality, breakdown by question type, stage latencies, error types and examples, per-question table.
 
 ---
 
-## Karşılaştırma
+## Comparison
 
 ### `GET /api/evaluation/compare?base={id}&candidate={id}`
 
-`base`'e göre `candidate`. Sorular metinlerine göre eşleştirilir (farklı veri kümelerinden iki çalıştırma da karşılaştırılabilir; yalnızca ortak sorular sayılır).
+`candidate` relative to `base`. Questions are matched by their text (two runs from different datasets can also be compared; only the shared questions are counted).
 
 ```json
 {
@@ -459,25 +459,25 @@ Kuyruktaki çalıştırma hemen `cancelled` olur. Çalışan çalıştırma, sü
 }
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `option_changes` | İki çalıştırmanın çözülmüş seçeneklerinde farklı olan alanlar |
-| `same_retrieval` | Getirilen parçalar birebir aynı mı (parmak izi eşit) |
-| `metrics[]` | Her ortak metrik: oranlar 0–1, gecikmeler ms. `delta` = aday − taban. `better`: `true` iyileşme, `false` gerileme, `null` değişmedi/ölçülmedi (gecikme ve hata sayılarında küçük olan iyidir) |
-| `questions.retrieval` / `answer` | Kaç soruda arama sırası / cevap doğruluğu iyileşti, geriledi, aynı kaldı |
-| `questions.improved` | En az bir yönde iyileşen ve hiçbir yönde gerilemeyen sorular |
-| `questions.regressed` | Arama ya da cevapta gerileyen sorular |
-| soru başına `retrieval` / `answer` | `improved` \| `regressed` \| `same` \| `null` (ölçülmedi). Arama: beklenen belgenin sırası küçüldüyse iyileşme (`null` sıra = bulunamadı) |
+| `option_changes` | The fields that differ in the two runs' resolved options |
+| `same_retrieval` | Whether the retrieved chunks are identical (equal fingerprint) |
+| `metrics[]` | Every shared metric: rates are 0–1, latencies are in ms. `delta` = candidate − base. `better`: `true` improvement, `false` regression, `null` unchanged/not measured (for latency and error counts, smaller is better) |
+| `questions.retrieval` / `answer` | In how many questions the retrieval rank / answer correctness improved, regressed, stayed the same |
+| `questions.improved` | Questions that improved in at least one respect and regressed in none |
+| `questions.regressed` | Questions that regressed in retrieval or in the answer |
+| per-question `retrieval` / `answer` | `improved` \| `regressed` \| `same` \| `null` (not measured). Retrieval: an improvement if the expected document's rank got smaller (a `null` rank = not found) |
 
-Hatalar: `404` çalıştırma yok; `409` çalıştırmalardan birinin henüz sonucu yok; `422` aynı çalıştırma iki kez verilmiş.
+Errors: `404` the run does not exist; `409` one of the runs has no results yet; `422` the same run was given twice.
 
 ### `GET /api/evaluation/compare/export?base=&candidate=&format=markdown|json`
 
-Aynı karşılaştırma; `markdown` (varsayılan) okunabilir rapor, `json` yukarıdaki nesne.
+The same comparison; `markdown` (default) is a readable report, `json` is the object above.
 
 ---
 
-## Deney matrisi
+## Experiment grid
 
 ### `POST /api/evaluation/experiments`
 
@@ -493,18 +493,18 @@ Aynı karşılaştırma; `markdown` (varsayılan) okunabilir rapor, `json` yukar
 }
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `name` | zorunlu |
-| `grid` | Çarpım ızgarası: her anahtar bir `RagOptions` alanı, değeri denenecek değerler listesi. Yukarıdaki örnek 9 yapılandırma üretir |
-| `configs` | Açık yapılandırma listesi; her biri `RagOptions` sözlüğü. İsteğe bağlı `label` anahtarı tablo adıdır, seçenek değildir |
-| diğerleri | `POST /runs` ile aynı (`with_answers`, `judge`, `judge_model`, `limit`, `question_types`, `scope_to_dataset`); her yapılandırmaya uygulanır |
+| `name` | required |
+| `grid` | Cartesian grid: each key is a `RagOptions` field, its value the list of values to try. The example above produces 9 configurations |
+| `configs` | An explicit list of configurations; each is a `RagOptions` dictionary. The optional `label` key is the name shown in the table, not an option |
+| others | The same as `POST /runs` (`with_answers`, `judge`, `judge_model`, `limit`, `question_types`, `scope_to_dataset`); applied to every configuration |
 
-`configs` ve `grid` birlikte verilebilir; önce `configs`, sonra ızgara çalışır. En fazla 64 yapılandırma. Yapılandırmalar verilen sırayla, birer birer çalışır.
+`configs` and `grid` can be given together; `configs` runs first, then the grid. At most 64 configurations. The configurations run one by one, in the order given.
 
-Bir yapılandırma `RagOptions`'ta olmayan bir alan ya da geçersiz bir değer içeriyorsa, ya da listede daha önce geçen bir yapılandırmanın aynısıysa **çalıştırılmaz**: `status: "skipped"` olan bir satır olarak kaydedilir ve nedeni `skipped[].reason` ile `rows[].note` içine yazılır; diğerleri etkilenmez.
+If a configuration contains a field that is not in `RagOptions` or an invalid value, or if it is identical to a configuration earlier in the list, it is **not run**: it is recorded as a row with `status: "skipped"` and the reason is written to `skipped[].reason` and `rows[].note`; the others are not affected.
 
-Cevap `202`: deney nesnesi (aşağıda). Hatalar: `404` küme yok; `422` hiç yapılandırma yok, 64'ten fazla, boş ızgara ekseni, seçime uyan soru yok.
+Response `202`: the experiment object (below). Errors: `404` the dataset does not exist; `422` no configurations at all, more than 64, an empty grid axis, no question matches the selection.
 
 ### `GET /api/evaluation/experiments/{id}`
 
@@ -546,18 +546,18 @@ Cevap `202`: deney nesnesi (aşağıda). Hatalar: `404` küme yok; `422` hiç ya
 }
 ```
 
-| Alan | Anlamı |
+| Field | Meaning |
 |---|---|
-| `status` | `running` (bekleyen/süren çalıştırma var), `completed` (en az biri tamamlandı), `failed`, `cancelled`, `skipped` (hepsi atlandı) |
-| `rows[]` | Her yapılandırma bir satır, istek sırasıyla. Ayrıntı için `run_id` ile `GET /runs/{id}` |
-| `rows[].note` | Atlama nedeni, hata, hattın notları (ör. `rerank.error: ... (60 soru)`) ve arama sonuçları önceki bir satırla birebir aynıysa uyarı (seçenek etkisiz kalmış olabilir) |
-| cevap metrikleri | Yalnızca `with_answers` deneylerinde dolu |
+| `status` | `running` (there is a queued/running run), `completed` (at least one completed), `failed`, `cancelled`, `skipped` (all were skipped) |
+| `rows[]` | One row per configuration, in request order. For details, `GET /runs/{id}` with the `run_id` |
+| `rows[].note` | The reason for skipping, the error, the pipeline's notes (e.g. `rerank.error: ... (60 soru)`, "60 questions") and a warning if the retrieval results are identical to an earlier row (the option may have had no effect) |
+| answer metrics | Filled only in `with_answers` experiments |
 
-İlerleme bu uç nokta yoklanarak izlenir. `404` deney yok.
+Progress is followed by polling this endpoint. `404` the experiment does not exist.
 
 ### `GET /api/evaluation/experiments`
 
-Sorgu: `limit`, `offset`.
+Query: `limit`, `offset`.
 
 ```json
 {"items": [{"id": "...", "created_at": "...", "name": "mod x top_k", "dataset_id": "...", "dataset_name": "mavikuyu-60", "run_count": 10, "completed": 9, "active": 0, "skipped": 1, "failed": 0}], "total": 1, "limit": 20, "offset": 0}
@@ -565,21 +565,21 @@ Sorgu: `limit`, `offset`.
 
 ### `POST /api/evaluation/experiments/{id}/cancel`
 
-Deneyin kuyruktaki ve süren tüm çalıştırmalarını iptal eder; tamamlananlar kalır. Cevap: deney nesnesi. `404` deney yok.
+Cancels all of the experiment's queued and running runs; the completed ones remain. Response: the experiment object. `404` the experiment does not exist.
 
 ### `DELETE /api/evaluation/experiments/{id}`
 
-`204`; çalıştırmaları ve sonuçlarıyla birlikte siler. `409` deney sürüyor; `404` yok.
+`204`; deletes it together with its runs and their results. `409` the experiment is in progress; `404` it does not exist.
 
 ### `GET /api/evaluation/experiments/{id}/export?format=json|markdown`
 
-`json`: yukarıdaki deney nesnesi. `markdown`: tek tablo (yapılandırma, durum, İsabet@1/@3/@K, MRR, nDCG, recall, bağlam tam, doğruluk, sadakat, atıf, p50 süre, not).
+`json`: the experiment object above. `markdown`: a single table (configuration, status, Hit@1/@3/@K, MRR, nDCG, recall, full context, accuracy, faithfulness, citation, p50 time, note).
 
 ---
 
-## Davranış notları
+## Behaviour notes
 
-- **Kuyruk:** çalıştırmalar API sürecinde tek işçiyle, oluşturulma sırasıyla işlenir. Süreç yeniden başlarsa yarım kalan çalıştırma, yazılmış soruları atlayarak kaldığı yerden sürer. Süreci tamamen ölen (30 dakikadır yaşam işareti vermeyen) çalıştırmalar `failed` yapılır.
-- **Komut satırı:** `scripts/eval.py --save` ile yapılan çalıştırmalar ve deneyler aynı tablolara yazılır ve bu uç noktalardan görülür (`worker` alanı `...:cli`). Bunlar API kuyruğuna girmez; iptal isteği yalnızca bayrağı işaretler.
-- **Tekrarlanabilirlik:** cevap üretimi `temperature` ile yapılır; aynı yapılandırmanın iki çalıştırmasında birkaç sorunun cevabı değişebilir. Arama deterministiktir (aynı belgelerle `fingerprint` aynı çıkar).
-- **Süre:** yalnızca arama çalıştırması 60 soruda birkaç saniyedir; cevap + hakem soru başına birkaç saniye sürer ve GPU paylaşıldığında uzar.
+- **Queue:** runs are processed in the API process by a single worker, in creation order. If the process restarts, an unfinished run continues from where it stopped, skipping the questions already written. Runs whose process has died completely (no heartbeat for 30 minutes) are marked `failed`.
+- **Command line:** runs and experiments made with `scripts/eval.py --save` are written to the same tables and are visible through these endpoints (the `worker` field is `...:cli`). They do not enter the API queue; a cancel request only sets the flag.
+- **Reproducibility:** answer generation uses `temperature`; in two runs of the same configuration the answers to a few questions can differ. Retrieval is deterministic (with the same documents the `fingerprint` comes out the same).
+- **Duration:** a retrieval-only run takes a few seconds for 60 questions; answer + judge takes a few seconds per question and takes longer when the GPU is shared.
