@@ -280,3 +280,14 @@ def test_script_legacy_helpers_accept_both_formats():
     assert eval_script.first_rank(hits, {"expected_file": "x.md", "expected_files": ["x.md", "a.md"]}) == 1
     assert eval_script.first_rank(hits, {"expected_file": None}) is None
     assert eval_script.matches(hits[0], {"expected_file": "a.md"}) is True
+
+
+def test_count_only_metrics_get_no_direction():
+    from app.evaluation import compare
+
+    base = {"answers": {"answerable": 50, "retrieval_ok": 40}}
+    candidate = {"answers": {"answerable": 52, "retrieval_ok": 45}}
+    rows = {row["metric"]: row for row in compare.metric_deltas(base, candidate)}
+    assert rows, "sayım alanları düzleştirilmiş olmalı"
+    assert all(row["better"] is None for row in rows.values())
+    assert any(row["delta"] for row in rows.values())

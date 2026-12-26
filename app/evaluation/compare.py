@@ -4,6 +4,9 @@ from typing import Any
 
 # Küçük olması iyi olan metrikler (fark işareti buna göre yorumlanır).
 LOWER_IS_BETTER = ("false_abstention", "invalid_citations", "retrieval_ok_answer_wrong", "failed")
+# Yalnızca sayım olan alanlar (kaç soru cevaplanabilir, kaçında arama doğru): artması ya da azalması
+# kendi başına iyileşme ya da gerileme değildir; fark gösterilir ama yön işareti verilmez.
+NEUTRAL = ("answerable", "unanswerable", "retrieval_ok", "total", "questions")
 
 
 def _value(node: Any) -> float | None:
@@ -44,7 +47,7 @@ def metric_deltas(base: dict | None, candidate: dict | None) -> list[dict]:
         a, b = left.get(name), right.get(name)
         delta = round(b - a, 4) if a is not None and b is not None else None
         better = None
-        if delta:
+        if delta and name.rsplit(".", 1)[-1] not in NEUTRAL:
             lower = name.startswith("latency.") or name.rsplit(".", 1)[-1] in LOWER_IS_BETTER
             better = (delta < 0) if lower else (delta > 0)
         rows.append({"metric": name, "base": a, "candidate": b, "delta": delta, "better": better})

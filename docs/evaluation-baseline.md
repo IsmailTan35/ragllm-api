@@ -1,48 +1,137 @@
 # Değerlendirme taban çizgisi
 
-> **Durum: eksik.** Ölçümler sürerken Docker motoru çöktü (26 Aralık 2026). Bu dosyada yalnızca gerçekten ölçülmüş sayılar vardır; geri kalan her şey "ölçülmedi" olarak işaretlidir ve Docker geri geldiğinde doldurulacaktır. Tanımlar için bkz. [eval/README.md](../eval/README.md).
+Ölçüm tarihi: 26 Aralık 2026. Tanımlar için bkz. [eval/README.md](../eval/README.md). Ham raporlar: [evaluation-runs/baseline-60.md](evaluation-runs/baseline-60.md) (soru soru sonuçlar ve cevaplar) ve [evaluation-runs/grid-mode-topk.md](evaluation-runs/grid-mode-topk.md).
 
-Ortam: 10 belge, 30 parça (`CHUNK_SIZE=1200`), embedding `bge-m3`, cevap ve hakem modeli `gemma3:4b`, K=6.
+Ortam: 10 belge, 30 parça (`CHUNK_SIZE=1200`), embedding `bge-m3`, cevap ve hakem modeli `gemma3:4b`, RTX 4070 Ti. Arama `--scope` ile 10 değerlendirme belgesiyle sınırlıdır. Her satır **tek çalıştırmadır**; tekrar edilip dağılımı ölçülmedi, bu yüzden 1–2 soruluk farklar gürültü sayılmalıdır.
 
-## Ölçülenler
+## Özet
 
-### Özgün 30 soru, yalnızca arama (eski komut biçimi, 8013 konteyneri)
+- **Arama güçlü, darboğaz cevap modeli.** Doğru belge 52 sorunun 52'sinde ilk 3 parçada; cevap ise cevaplanabilir 52 sorunun 39'unda doğru (%75).
+- Bağlam cevabı içerdiği halde cevabın yanlış olduğu soru: **10 / 49**.
+- Atıflar zayıf: cevapların %88'i kaynak gösteriyor ama atıf yalnızca %58'inde doğru parçayı işaret ediyor.
+- Hibrit arama artık vektörden kötü değil (dalga 0'da kötüydü), ama farkı da 1 soru.
 
-| Ne zaman / nasıl | Mod | İsabet@6 | MRR |
+## Arama (60 soruluk küme; beklenen belgesi olan 52 soru)
+
+Varsayılan yapılandırma: `mode=hybrid`, `top_k=6`, `rrf_k=2`, ağırlık 1,0 / 0,3, `rerank=false`.
+
+| Metrik | Değer |
+|---|---|
+| İsabet@1 | 50/52 (%96) |
+| İsabet@3 | 52/52 (%100) |
+| İsabet@6 | 52/52 (%100) |
+| MRR | 0,981 |
+| nDCG@6 (belge) | 0,986 |
+| Recall@6 (beklenen belgeler) | 1,000 |
+| Cevabı içeren **parça** ilk 6'da | 49/52 (%94) |
+
+### Mod × top_k
+
+| Mod | top_k | İsabet@1 | İsabet@K | MRR | Cevabı içeren parça bağlamda |
+|---|---|---|---|---|---|
+| hybrid | 3 | 50/52 | 52/52 | 0,981 | 47/52 (%90) |
+| hybrid | 6 | 50/52 | 52/52 | 0,981 | 49/52 (%94) |
+| hybrid | 12 | 50/52 | 52/52 | 0,981 | 52/52 (%100) |
+| vector | 3 | 49/52 | 52/52 | 0,971 | 47/52 (%90) |
+| vector | 6 | 49/52 | 52/52 | 0,971 | 49/52 (%94) |
+| vector | 12 | 49/52 | 52/52 | 0,971 | 52/52 (%100) |
+| keyword | 3 | 35/52 | 43/52 | 0,734 | 35/52 (%67) |
+| keyword | 6 | 35/52 | 44/52 | 0,739 | 40/52 (%77) |
+| keyword | 12 | 35/52 | 47/52 | 0,745 | 43/52 (%83) |
+
+Okuma:
+
+- Belge düzeyinde isabet `top_k=3`'te bile tam; `top_k`'yı büyütmenin kazancı **parça** düzeyinde: cevabı içeren parça 3'te %90, 12'de %100 bağlama giriyor. Bunun cevap doğruluğuna etkisi ölçülmedi (daha uzun bağlam küçük modeli zorlayabilir).
+- Yalnızca anahtar kelime araması 52 sorunun 5–9'unda belgeyi hiç bulamıyor; diller arası ve farklı kelimelerle sorulan sorular bu modda bulunamaz.
+
+### Özgün 30 soru (dalga 0 ile karşılaştırma)
+
+| Durum | Mod | İsabet@6 | MRR |
 |---|---|---|---|
-| Dalga 1 başında, veritabanında yalnızca 10 değerlendirme belgesi, özgün betik | `vector` | 30/30 | 0,950 |
-| aynı | `hybrid` | 29/30 | 0,829 |
-| aynı | `keyword` | 24/30 | 0,700 |
-| Arama çalışanının değişikliklerinden sonra, veritabanında başka çalışanların 11 test belgesi varken, yeni betik | `vector` | 30/30 | 0,917 |
-| aynı an, `--scope` ile (arama 10 değerlendirme belgesiyle sınırlı) | `vector` | 30/30 | 0,950 |
-| aynı an, `--scope` ile | `hybrid` | 30/30 | 0,967 |
+| Dalga 0 | hybrid (k=60, ağırlık 1:1) | 29/30 | 0,829 |
+| Dalga 0 | vector | 30/30 | 0,950 |
+| Dalga 0 | keyword | 24/30 | 0,700 |
+| Dalga 1 sonu | hybrid (yeni varsayılan) | 30/30 | 0,967 |
+| Dalga 1 sonu | vector | 30/30 | 0,950 |
 
-Yorum:
+Yeni hibrit ağırlıkları bu 30 soruya bakılarak seçildi; aynı sorularda iyi çıkması beklenir. Ayrı tutulan sorularla bağımsız doğrulama için bkz. [retrieval-experiments.md](retrieval-experiments.md).
 
-- İlk üç satır dalga 0 taban çizgisiyle birebir aynıdır (hibrit 29/30, MRR 0,829).
-- `vector` modunun `--scope` olmadan 0,917'ye düşmesi kod değişikliğinden değil, ortak veritabanına yüklenen test belgelerinden kaynaklanıyor (ör. `izin-politikasi.md` test dosyası izin sorularında 1. sıraya giriyor). `--scope` ile aynı an 0,950 ölçüldü. Karşılaştırılabilir ölçüm için `--scope` (API'de `scope_to_dataset`) kullanılmalı.
-- Hibritin 0,829 → 0,967 (ve 29/30 → 30/30) yükselişi arama çalışanının hibrit varsayılanlarındaki değişikliğin sonucudur; tek ölçümdür ve 60 soruluk kümede doğrulanmadı.
-- `--scope` olmadan aynı ölçümde (vector, test belgeleri varken): İsabet@1 25/30, İsabet@3 30/30, nDCG 0,939.
+## Cevap kalitesi (60 soru, varsayılan yapılandırma)
 
-### Gözlem (ölçüm değil)
+| Metrik | Değer |
+|---|---|
+| Doğruluk (nihai; cevapsız sorular dahil) | 45/60 (%75) |
+| Doğruluk (cevaplanabilir sorular) | 39/52 (%75) |
+| Hakem: doğru | 38/52 (%73) |
+| Hakem: bağlama sadık | 54/60 (%90) |
+| Kural: cevaptaki tüm sayılar bağlamda var | 60/60 (%100) |
+| Kaynak gösterilen cevaplar | 46/52 (%88) |
+| Atıf doğru parçayı gösteriyor | 30/52 (%58) |
+| Cevapsız sorularda çekimser kalma | 6/8 (%75) |
+| Cevaplanabilir soruda yersiz "bilgi yok" | 6/52 (%12) |
+| Cevap dili = soru dili | 58/58 (%100) |
 
-Dört soruluk bir denemede kurala dayalı kontrol, brief'te anlatılan hatayı yakaladı: "İki yıldır çalışan birinin yıllık izin hakkı kaç iş günü?" sorusunda doğru parça 1. sıradaydı, model "22 iş günü" dedi (doğrusu 16); kural `wrong_fact` etiketi verdi, hakem doğruluk için `incorrect`, sadakat için `faithful` dedi. Aynı denemede hakem, yalnızca "belgelerde bulunmuyor" diyen bir cevaba uydurma bir gerekçeyle `unfaithful` dedi; bunun üzerine salt çekimser cevaplar kuralla sadık sayılır hale getirildi ve sadakat kontrolü iki adımlı yapıldı (önce yalnızca atıf yapılan parçalar). Bu değişikliklerin etkisi **ölçülmedi**.
+### Soru türüne göre
+
+| Tür | Soru | İsabet@1 | Doğruluk | Atıf doğru |
+|---|---|---|---|---|
+| aynı kelimelerle | 7 | 7/7 | 7/7 (%100) | 5/7 |
+| farklı kelimelerle | 6 | 5/6 | 5/6 (%83) | 4/6 |
+| çekim ekli | 6 | 6/6 | 5/6 (%83) | 3/6 |
+| çok parçalı | 5 | 5/5 | 3/5 (%60) | 3/5 |
+| çok belgeli | 8 | 8/8 | 5/8 (%62) | 3/8 |
+| kod / numara | 8 | 7/8 | 4/8 (%50) | 3/8 |
+| cevapsız | 8 | – | 6/8 (%75) | – |
+
+Diller arası 12 sorunun satırı ham raporda yer alır. Türlerin soru sayısı küçük (5–12); oranlar kabaca yön gösterir.
+
+### Hata türleri
+
+| Hata türü | Soru |
+|---|---|
+| atıf yanlış parçayı gösteriyor ya da geçersiz | 16 |
+| bilgi bağlamda olduğu halde "belgelerde yok" dendi | 6 |
+| hakem: cevap bağlamla desteklenmiyor | 6 |
+| bağlam doğru, aktarılan bilgi yanlış ya da yok | 3 |
+| arama cevabı içeren parçayı getirmedi | 3 |
+| cevapsız soruya cevap uyduruldu | 2 |
+| cevap eksik | 1 |
+
+Bir soru birden çok etiket alabilir. Örnekler:
+
+- **Yanlış bilgi:** "İki yıldır çalışan birinin yıllık izin hakkı kaç iş günü?" → model "22 iş günü" dedi (doğrusu 16; doğru parça 1. sıradaydı, model tablonun yanlış satırını okudu).
+- **Uydurma:** "How much does the Enterprise (Kurumsal) cloud plan cost per month?" → "249 TL" (belgede yalnızca Takım planının fiyatı var).
+- **Yersiz çekimserlik:** "MK-SEC-2026-014 hangi sürümde giderildi?" → "Bu bilgi yüklenen belgelerde bulunmuyor." (cevap bağlamdaydı: 4.1.3).
+- **Parça kaçtı:** "XR-2040'ın boyutları ve ağırlığı nedir?" → doğru belge geldi ama boyutları içeren parça ilk 6'ya girmedi; model XR-3100'ün boyutlarını verdi.
+- **Konu dışı cevap:** "Babalık izni ve taşınma izni kaçar gündür?" → model iade koşullarını anlattı. Nedeni incelenmedi.
+
+### Gecikme (60 soru; GPU'da hakem çağrılarıyla aynı anda, yani iyimser değil)
+
+| Aşama | p50 | p95 |
+|---|---|---|
+| Soru embedding'i | 61 ms | 1034 ms |
+| Veritabanı araması | 5 ms | 21 ms |
+| İlk token | 3,9 sn | 7,2 sn |
+| LLM (cevabın tamamı) | 7,9 sn | 26,0 sn |
+| Hattın tamamı | 8,2 sn | 26,1 sn |
+
+Bu sayılar etkileşimli kullanımdaki sürelerden belirgin biçimde yüksek: çalıştırma sırasında cevap ve hakem aynı modeli sırayla kullandı ve ekran kartı başka uygulamalarla paylaşımlıydı. Etkileşimli kullanımda sıcak modelde ilk token 0,3–0,5 sn ölçülmüştü (dalga 0 smoke testi).
 
 ## Ölçülmeyenler
 
 | Başlık | Durum |
 |---|---|
-| 60 soruda varsayılan yapılandırmayla tam çalıştırma (arama + cevap kalitesi) | ölçülmedi (çalıştırma başlatıldı, Docker çökünce sonuç alınamadı) |
-| Soru türüne göre kırılım (60 soru) | ölçülmedi |
-| Üç arama modu × `top_k` 3/6/12 karşılaştırması | ölçülmedi |
-| Arama doğru olduğu halde cevabın yanlış olduğu soru sayısı | ölçülmedi |
-| En sık hata türleri ve örnekleri | ölçülmedi |
-| Aşama gecikmeleri (p50/p95) | ölçülmedi (30 soruluk tek arama ölçümü var: embedding p50 22 ms, arama p50 2,2 ms; GPU paylaşımlıydı, tek ölçüm) |
-| Hakem güvenilirliği (elle etiketli örneklerle uyum oranı) | ölçülmedi; `eval/judge-calibration.jsonl` henüz oluşturulmadı (etiketlenecek gerçek cevaplar tam çalıştırmadan gelecekti) |
+| Hakem güvenilirliği (elle etiketli örneklerle uyum oranı) | ölçülmedi; `eval/judge-calibration.jsonl` henüz yok. Hakem kararları (doğruluk %73, sadakat %90) bu yüzden **doğrulanmamış** sayılardır; kurala dayalı sütunlar hakemden bağımsızdır |
+| Reranker, sorgu genişletme ve `top_k` değişikliğinin **cevap** doğruluğuna etkisi | ölçülmedi (yalnızca arama metrikleri var) |
+| Aynı yapılandırmanın tekrarlı çalıştırmalardaki dağılımı | ölçülmedi |
+| Daha büyük bir cevap modeliyle karşılaştırma | ölçülmedi |
 
-## Docker geri geldiğinde
+## Yeniden üretme
 
-1. `Get-Content eval\questions.jsonl -Encoding utf8 | docker exec -i ragllm-dev-eval python -m scripts.eval --scope --answers --save --dataset mavikuyu-60 --name "taban: varsayılan"`
-2. `... python -m scripts.eval --scope --grid mode=hybrid,vector,keyword --grid top_k=3,6,12 --save --dataset mavikuyu-60 --name "mod x top_k"`
-3. Tam çalıştırmanın cevaplarından 20–30 tanesini elle etiketleyip bozulmuş örneklerle birlikte `eval/judge-calibration.jsonl` dosyasını yazmak, `--judge-check` ile uyumu ölçmek.
-4. Bu dosyayı ölçülen sayılarla doldurmak.
+```powershell
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval --scope --answers --save --dataset mavikuyu-60 --name "taban"
+Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval --scope --grid mode=hybrid,vector,keyword --grid top_k=3,6,12 --save --dataset mavikuyu-60 --name "mod x top_k"
+```
+
+İlk komut bu makinede yaklaşık 30 dakika sürdü (1827 sn).
