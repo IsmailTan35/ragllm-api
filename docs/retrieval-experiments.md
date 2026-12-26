@@ -194,17 +194,43 @@ Doğrulananlar (8011'deki geliştirme örneği):
 - Qdrant'ın seyrek araması ile PostgreSQL'deki BM25 sorgusu aynı puanı verdi (aynı soruda ilk iki parça 7,818 ve 7,094): iki tarafta formül ve kökler aynı.
 - Qdrant'ın kendi hibriti (`native_hybrid`: yoğun + seyrek, sunucuda RRF) çalışıyor.
 
-**Ölçülemeyenler:** iki deponun 52 soruda isabet/MRR ve p50/p95 gecikme karşılaştırması (`--preset stores`), `ef_search` taraması (`--preset ef`) ve HNSW parametre deneyi (`scripts/bench_hnsw.py`) yazıldı ama Docker kesintisi yüzünden çalıştırılamadı. Çalıştırma komutları:
+### Ölçüm: iki depo, 52 soru (26 Aralık 2026, lead)
 
-```powershell
-Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.bench_retrieval --preset stores --preset ef --repeat 3
-```
+Komut: `bench_retrieval --preset stores --preset ef --repeat 3`. Ham çıktı: [evaluation-runs/bench-stores-hnsw.txt](evaluation-runs/bench-stores-hnsw.txt). Tek çalıştırma; bu betik çok belgeli sorularda tek belgeye baktığı için isabet sayıları `scripts/eval.py` ile karşılaştırılamaz.
 
-```powershell
-docker compose exec -T backend python -m scripts.bench_hnsw
-```
+| Yapılandırma | İsabet@1 | İsabet@3 | MRR | Arama p50 / p95 (ms) | Toplam p50 / p95 (ms) |
+|---|---|---|---|---|---|
+| pgvector / vector | 43/52 | 52/52 | 0,913 | 1,9 / 3,0 | 14,2 / 31,3 |
+| qdrant / vector | 43/52 | 52/52 | 0,913 | 45,5 / 49,9 | 60,5 / 80,4 |
+| pgvector / hybrid | 44/52 | 52/52 | 0,920 | 2,5 / 4,1 | 17,0 / 30,1 |
+| qdrant / hybrid (uygulama tarafında RRF) | 44/52 | 52/52 | 0,920 | 45,7 / 49,5 | 64,2 / 83,7 |
+| qdrant / hybrid (Qdrant'ın kendi hibriti) | 40/52 | 50/52 | 0,861 | 47,3 / 50,6 | 64,5 / 82,3 |
 
-Beklenti (ölçülmedi): aynı embedding ve aynı uzaklık ölçüsüyle 30 parçada iki depo aynı sıralamayı verir (yukarıdaki tekil sorgular bunu destekliyor); bu boyutta ikisi de fiilen tam tarama yapar (PostgreSQL planlayıcısı 30 satırda indeksi kullanmaz, Qdrant `full_scan_threshold` altındaki segmentlerde HNSW kurmaz), dolayısıyla `m`, `ef_construction`, `ef_search` değerlendirme kümesinde sonucu değiştirmez. HNSW parametrelerinin etkisini görmek için `bench_hnsw.py` 10.000 sentetik vektörle recall@10 ve gecikme ölçer.
+- **İsabet aynı:** iki depo aynı embedding ve aynı uzaklık ölçüsüyle aynı sıralamayı veriyor (beklenti doğrulandı).
+- **Qdrant'ın kendi hibriti daha kötü** (40/52'ye karşı 44/52): sunucudaki RRF ağırlıksız; uygulama tarafındaki ağırlıklı RRF'in (anahtar kelime 0,3) kazancı orada yok.
+- **Qdrant bu kurulumda yaklaşık 45 ms daha yavaş.** Aynı Qdrant, aşağıdaki sentetik ölçümde 2 ms'de cevap veriyor; yani fark Qdrant'ın arama hızından değil, uygulamanın Qdrant'a giden istek yolundan geliyor. Nedeni incelenmedi (açık konu).
+- `ef_search` 10 / 40 / 200 hiçbir sonucu değiştirmedi: 30 parçada iki depo da fiilen tam tarama yapıyor.
+
+### Ölçüm: HNSW parametreleri, 10.000 sentetik vektör
+
+Komut: `bench_hnsw` (1024 boyut, 100 küme, 100 sorgu, recall@10). Seçilmiş satırlar; tamamı ham çıktıda.
+
+| Depo | m / ef_construction | ef_search | Kurulum (sn) | recall@10 | p50 (ms) |
+|---|---|---|---|---|---|
+| pgvector | tam tarama | – | – | 1,000 | 24,1 |
+| pgvector | 8 / 32 | 10 | 1,4 | 0,797 | 0,67 |
+| pgvector | 8 / 32 | 40 | 1,4 | 0,969 | 0,97 |
+| pgvector | 16 / 64 | 10 | 3,2 | 0,978 | 0,72 |
+| pgvector | 16 / 64 | 40 | 3,2 | 1,000 | 0,93 |
+| pgvector | 32 / 128 | 40 | 11,4 | 1,000 | 1,13 |
+| qdrant | tam tarama | – | – | 1,000 | 5,3 |
+| qdrant | 8 / 32 | 10 | 8,4 | 0,784 | 2,00 |
+| qdrant | 16 / 64 | 40 | 8,3 | 0,999 | 2,15 |
+| qdrant | 16 / 64 | 100 | 8,3 | 1,000 | 1,95 |
+
+- HNSW, 10.000 vektörde pgvector tam taramasını 24 ms'den 1 ms'nin altına indiriyor; karşılığı düşük `m` ve `ef_search` ile kaçan komşular (m=8, ef=10: recall 0,80).
+- Varsayılanlar (m=16, ef_construction=64, ef_search=40) iki depoda da recall ≥ 0,999 veriyor; m=32 kurulumu 3–4 kat uzatıyor ve bu boyutta kazanç getirmiyor.
+- Veri sentetiktir (kümelenmiş rastgele vektörler); gerçek belge embedding'lerinde sayılar farklı olabilir.
 
 ### pgvector araması: tek SQL yerine üç sorgu
 
