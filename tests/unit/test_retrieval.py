@@ -1,76 +1,103 @@
-"""Arama sorgusunun moda göre kurulması; sorgu çalıştırılmaz."""
+"""Arama sorgularının moda ve sıralama formülüne göre kurulması; sorgu çalıştırılmaz.
+
+Birleştirme (RRF), depo arayüzü ve aşamalar için bkz. test_retrieval_*.py.
+"""
 
 import asyncio
+import re
 
 import pytest
 
 from app import db
 from app.rag import retrieval
-from app.rag.retrieval import build_sql
+from app.rag.retrieval import build_keyword_sql
+from app.vectorstores import pgvector
 
 
 def test_modes():
     assert retrieval.MODES == ("hybrid", "vector", "keyword")
+    assert retrieval.KEYWORD_RANKERS == ("ts_rank_cd", "bm25")
 
 
-def test_hybrid_uses_both_searches():
-    sql = build_sql("hybrid")
-    assert "%(embedding)s::vector" in sql
-    assert "ts_rank_cd" in sql
-    assert "%(query)s" in sql
-    assert "WHERE false" not in sql
-
-
-def test_vector_mode_has_no_keyword_search():
-    sql = build_sql("vector")
-    assert "%(embedding)s::vector" in sql
-    assert "ts_rank_cd" not in sql
-    assert "%(query)s" not in sql
-    assert "kw AS (SELECT NULL::bigint AS id" in sql
-
-
-def test_keyword_mode_needs_no_embedding():
-    sql = build_sql("keyword")
-    assert "%(embedding)s" not in sql
-    assert "ts_rank_cd" in sql
-    assert "vec AS (SELECT NULL::bigint AS id" in sql
+def test_uses_embedding():
     assert retrieval.uses_embedding("keyword") is False
     assert retrieval.uses_embedding("vector") is True
     assert retrieval.uses_embedding("hybrid") is True
 
 
-@pytest.mark.parametrize("mode", retrieval.MODES)
-def test_every_mode_returns_same_columns(mode):
-    sql = build_sql(mode)
-    for column in ("vector_rank", "keyword_rank", "vector_score", "keyword_score", "AS score", "d.filename"):
-        assert column in sql
+def test_vector_sql():
+    sql = pgvector.build_sql()
+    assert "%(embedding)s::vector" in sql
+    assert "<=>" in sql and "LIMIT %(limit)s" in sql
+    assert "ts_rank_cd" not in sql and "%(query)s" not in sql
+
+
+def test_ts_rank_keyword_sql_needs_no_embedding():
+    sql = build_keyword_sql("ts_rank_cd")
+    assert "%(embedding)s" not in sql
+    assert "ts_rank_cd" in sql and "%(query)s" in sql
+    # İki dilde de durak kelime olmayanlar kalır.
+    assert sql.count("numnode(plainto_tsquery(") == 2
+
+
+def test_bm25_keyword_sql():
+    sql = build_keyword_sql("bm25")
+    assert "ts_rank_cd(" not in sql
+    for param in ("%(query)s", "%(k1)s", "%(b)s", "%(avg_length)s", "%(limit)s"):
+        assert param in sql
+    # IDF: nadir kök yüksek ağırlık alır.
+    assert "ln(1 + (stats.n - df.df + 0.5) / (df.df + 0.5))" in sql
+
+
+@pytest.mark.parametrize("ranker", retrieval.KEYWORD_RANKERS)
+def test_keyword_sql_shape(ranker):
+    sql = build_keyword_sql(ranker)
     assert sql.startswith("WITH ")
-    assert sql.rstrip().endswith("LIMIT %(top_k)s")
+    assert sql.rstrip().endswith("LIMIT %(limit)s")
+    assert "c.tsv @@ q.tsq" in sql
 
 
-@pytest.mark.parametrize(("mode", "count"), [("hybrid", 2), ("vector", 1), ("keyword", 1)])
-def test_document_filter_is_applied_to_every_candidate_query(mode, count):
-    assert "%(document_ids)s" not in build_sql(mode)
-    assert build_sql(mode, filtered=True).count("%(document_ids)s::uuid[]") == count
+@pytest.mark.parametrize(("sql_for", "count"), [
+    (lambda filtered: pgvector.build_sql(filtered), 1),
+    (lambda filtered: build_keyword_sql("ts_rank_cd", filtered), 1),
+    # BM25'te hem aday sorgusu hem belge sayısı (IDF) filtrelenir.
+    (lambda filtered: build_keyword_sql("bm25", filtered), 2),
+])
+def test_document_filter_is_applied_to_every_candidate_query(sql_for, count):
+    assert "%(document_ids)s" not in sql_for(False)
+    assert sql_for(True).count("%(document_ids)s::uuid[]") == count
 
 
 def test_invalid_mode():
     with pytest.raises(ValueError, match="Geçersiz arama modu"):
-        build_sql("fuzzy")
+        asyncio.run(retrieval.search("soru", [0.1], top_k=3, mode="fuzzy"))
+
+
+def test_invalid_keyword_ranker():
+    with pytest.raises(ValueError, match="Geçersiz anahtar kelime sıralaması"):
+        build_keyword_sql("tfidf")
+    with pytest.raises(ValueError, match="Geçersiz anahtar kelime sıralaması"):
+        asyncio.run(retrieval.search("soru", None, top_k=3, mode="keyword", keyword_ranker="tfidf"))
+
+
+def test_invalid_vector_store():
+    with pytest.raises(ValueError, match="Geçersiz vektör deposu"):
+        asyncio.run(retrieval.search("soru", [0.1], top_k=3, mode="vector", vector_store="faiss"))
 
 
 def test_sql_has_no_bare_percent_signs():
-    # psycopg parametreli sorguda yalın '%' hata verir; yalnızca %(ad)s yer tutucuları olmalı.
-    import re
-
-    for mode in retrieval.MODES:
-        sql = build_sql(mode, filtered=True)
-        assert re.sub(r"%\(\w+\)s", "", sql).count("%") == 0
+    # psycopg parametreli sorguda yalın '%' hata verir; yalnızca %(ad)s ve %s yer tutucuları olmalı.
+    sqls = [pgvector.build_sql(True), retrieval._TERMS_SQL, retrieval._CHUNKS_SQL]
+    sqls += [build_keyword_sql(ranker, filtered=True) for ranker in retrieval.KEYWORD_RANKERS]
+    for sql in sqls:
+        assert re.sub(r"%\(\w+\)s|%s", "", sql).count("%") == 0
 
 
 def test_search_requires_embedding_for_vector_modes():
     with pytest.raises(ValueError, match="embedding"):
         asyncio.run(retrieval.search("soru", None, top_k=3, mode="vector"))
+    with pytest.raises(ValueError, match="embedding"):
+        asyncio.run(retrieval.search([retrieval.SearchQuery("soru")], top_k=3, mode="hybrid"))
 
 
 def test_search_with_empty_document_filter_returns_nothing_without_query():

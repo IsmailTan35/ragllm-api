@@ -1,33 +1,305 @@
-"""Belgeler: listeleme, yükleme (işleme arka planda) ve silme."""
+"""Belgeler: yükleme (dosya, URL, yapıştırılan metin), listeleme ve süzme, yeniden indeksleme, yeniden deneme,
+ad/etiket/üstveri/koleksiyon güncelleme, çıkarılmış metin, özgün dosya, istatistik ve silme.
 
+İşleme arka planda yürür (`app/ingest/service.py`); belge kaydındaki `status`, `stage` ve `progress` izlenir.
+Parça uç noktaları `chunks.py`, koleksiyonlar `collections.py` içindedir. Ayrıntı: `docs/api/ingestion.md`.
+"""
+
+import asyncio
+import hashlib
+import json
+import mimetypes
+import statistics
 from pathlib import Path
+from typing import Literal
+from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+from psycopg.types.json import Jsonb
+from pydantic import BaseModel, Field
 
 from .. import db
 from ..config import settings
+from ..ingest import chunking, collections, html_text, service, store, urlfetch
+from ..ingest.chunking import ChunkSettings, Strategy
 from ..ingest.parsing import SUPPORTED_EXTENSIONS
-from ..ingest.service import fail_interrupted, ingest_document
 
 router = APIRouter(prefix="/api/documents", tags=["belgeler"])
 
 UPLOAD_DIR = Path(settings.upload_dir)
-COLUMNS = "id, filename, size_bytes, status, error, page_count, chunk_count, used_ocr, created_at"
+MAX_TEXT_CHARS = 5_000_000
+MAX_METADATA_KEYS = 50
+SORTS = Literal["created_at", "updated_at", "filename", "size_bytes", "chunk_count", "page_count", "status"]
+OnDuplicate = Literal["return", "allow"]
 
 
 async def startup() -> None:
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    await fail_interrupted()
+    await service.startup()
+
+
+async def shutdown() -> None:
+    await service.shutdown()
+
+
+# ---------------------------------------------------------------------------- istek gövdeleri
+
+
+class ChunkingBody(BaseModel):
+    """Parçalama ayarları. Verilmeyen alan varsayılana (yeniden indekslemede belgenin mevcut ayarına) düşer."""
+
+    strategy: Strategy | None = None
+    chunk_size: int | None = Field(default=None, ge=chunking.MIN_SIZE, le=chunking.MAX_SIZE)
+    chunk_overlap: int | None = Field(default=None, ge=0)
+    contextual: bool | None = None
+    semantic_threshold: float | None = Field(default=None, gt=0, lt=1)
+
+
+class IngestBody(ChunkingBody):
+    collection_id: UUID | None = None
+    tags: list[str] = Field(default_factory=list)
+    metadata: dict = Field(default_factory=dict)
+    on_duplicate: OnDuplicate = "return"
+
+
+class UrlBody(IngestBody):
+    url: str = Field(min_length=1, max_length=urlfetch.MAX_URL_LENGTH)
+    filename: str | None = Field(default=None, max_length=store.MAX_FILENAME_LENGTH)
+
+
+class TextBody(IngestBody):
+    text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    title: str | None = Field(default=None, max_length=store.MAX_FILENAME_LENGTH)
+    format: Literal["text", "markdown"] = "text"
+
+
+class BulkReindexBody(ChunkingBody):
+    # Toplu işlem yalnızca burada açıkça sayılan belgelere uygulanır; "hepsi" seçeneği bilerek yoktur.
+    document_ids: list[UUID] = Field(min_length=1, max_length=200)
+
+
+class DocumentUpdate(BaseModel):
+    filename: str | None = Field(default=None, min_length=1, max_length=store.MAX_FILENAME_LENGTH)
+    tags: list[str] | None = None
+    metadata: dict | None = None
+    collection_id: UUID | None = None
+
+
+# ---------------------------------------------------------------------------- yardımcılar
+
+
+def _chunk_settings(body: ChunkingBody, base: ChunkSettings | None = None) -> ChunkSettings:
+    """İstekteki alanları `base` (yoksa `.env` varsayılanları) üzerine uygular; geçersizse 400."""
+    explicit_base = base is not None
+    base = base or service.default_settings()
+    size = body.chunk_size if body.chunk_size is not None else base.size
+    if body.chunk_overlap is not None:
+        overlap = body.chunk_overlap
+    elif body.chunk_size is not None or not explicit_base:
+        # Yalnızca boyut verildiyse örtüşme ona uydurulur (küçük boyutta varsayılan 200 fazla kalır).
+        overlap = min(base.overlap, size // 4)
+    else:
+        overlap = base.overlap
+    try:
+        return ChunkSettings(
+            strategy=body.strategy or base.strategy,
+            size=size,
+            overlap=overlap,
+            contextual=base.contextual if body.contextual is None else body.contextual,
+            semantic_threshold=(
+                body.semantic_threshold if body.semantic_threshold is not None else base.semantic_threshold
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+def _clean_metadata(metadata: dict | None) -> dict:
+    """Üstveri düz bir anahtar-değer sözlüğüdür: değerler metin, sayı, mantıksal ya da null olabilir."""
+    metadata = metadata or {}
+    if len(metadata) > MAX_METADATA_KEYS:
+        raise HTTPException(400, f"Üstveride en fazla {MAX_METADATA_KEYS} anahtar olabilir.")
+    clean: dict = {}
+    for key, value in metadata.items():
+        key = str(key).strip()
+        if not key or len(key) > 64:
+            raise HTTPException(400, "Üstveri anahtarı 1-64 karakter olmalı.")
+        if value is not None and not isinstance(value, str | int | float | bool):
+            raise HTTPException(400, f"Üstveri değeri metin, sayı ya da mantıksal olmalı: {key}")
+        if isinstance(value, str) and len(value) > 2000:
+            raise HTTPException(400, f"Üstveri değeri en fazla 2000 karakter olabilir: {key}")
+        clean[key] = value
+    return clean
+
+
+def _clean_tags(tags: list[str] | None) -> list[str]:
+    try:
+        return store.clean_tags(tags)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+async def _collection_id(collection_id: UUID | None) -> UUID:
+    if collection_id is None:
+        return collections.DEFAULT_COLLECTION_ID
+    if await collections.get_collection(collection_id) is None:
+        raise HTTPException(404, "Koleksiyon bulunamadı")
+    return collection_id
+
+
+async def _require(document_id: UUID) -> dict:
+    document = await store.get_document(document_id)
+    if document is None:
+        raise HTTPException(404, "Belge bulunamadı")
+    return document
+
+
+async def _register(
+    *,
+    document_id: UUID,
+    path: Path,
+    filename: str,
+    size: int,
+    content_hash: str,
+    on_duplicate: str,
+    collection_id: UUID,
+    tags: list[str],
+    metadata: dict,
+    chunk_settings: ChunkSettings,
+    source_type: str = "file",
+    source_url: str | None = None,
+) -> dict:
+    """Diske yazılmış dosyayı belge olarak kaydeder ve işlemeyi başlatır; kopyaysa var olan belgeyi döndürür."""
+    if on_duplicate == "return":
+        existing = await store.find_duplicate(content_hash)
+        if existing is not None:
+            path.unlink(missing_ok=True)
+            return existing | {"duplicate": True, "duplicate_of": existing["id"]}
+    document = await store.insert_document(
+        document_id=document_id,
+        filename=filename,
+        path=path,
+        size=size,
+        content_hash=content_hash,
+        collection_id=collection_id,
+        tags=tags,
+        metadata=metadata,
+        chunking=chunk_settings.as_dict(),
+        source_type=source_type,
+        source_url=source_url,
+    )
+    service.schedule(document_id, path, filename, chunk_settings)
+    return document | {"duplicate": False, "duplicate_of": None}
+
+
+async def _register_bytes(content: bytes, extension: str, **kwargs) -> dict:
+    document_id = uuid4()
+    path = UPLOAD_DIR / f"{document_id}{extension}"
+    await asyncio.to_thread(path.write_bytes, content)
+    digest = hashlib.sha256(content).hexdigest()
+    return await _register(document_id=document_id, path=path, size=len(content), content_hash=digest, **kwargs)
+
+
+# ---------------------------------------------------------------------------- listeleme
 
 
 @router.get("")
-async def list_documents():
-    return await db.fetch_all(f"SELECT {COLUMNS} FROM documents ORDER BY created_at DESC")
+async def list_documents(
+    tag: list[str] | None = Query(default=None, description="Etiket; birden çok verilirse hepsini taşıyanlar."),
+    collection_id: UUID | None = None,
+    type: list[str] | None = Query(default=None, description="Dosya türü (pdf, html, xlsx...); birden çok olabilir."),
+    status: Literal["processing", "ready", "failed"] | None = None,
+    source_type: Literal["file", "url", "text"] | None = None,
+    q: str | None = Query(default=None, max_length=200, description="Belge adında geçen metin."),
+    sort: SORTS = "created_at",
+    order: Literal["asc", "desc"] = "desc",
+    limit: int | None = Query(default=None, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+):
+    """`limit` verilmezse düz liste (dalga 0 biçimi); verilirse `{items, total, limit, offset}` döner."""
+    rows, total = await store.list_documents(
+        tags=_clean_tags(tag),
+        collection_id=collection_id,
+        file_types=type,
+        status=status,
+        source_type=source_type,
+        query=q,
+        sort=sort,
+        order=order,
+        limit=limit,
+        offset=offset,
+    )
+    if limit is None:
+        return rows
+    return {"items": rows, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/options")
+async def ingest_options():
+    """Arayüz için: desteklenen türler, parçalama stratejileri, varsayılanlar ve sınırlar."""
+    return {
+        "extensions": sorted(SUPPORTED_EXTENSIONS),
+        "strategies": list(chunking.STRATEGIES),
+        "defaults": service.default_settings().as_dict(),
+        "limits": {
+            "chunk_size_min": chunking.MIN_SIZE,
+            "chunk_size_max": chunking.MAX_SIZE,
+            "max_upload_mb": settings.max_upload_mb,
+            "url_max_mb": settings.url_max_mb,
+            "url_timeout_seconds": settings.url_fetch_timeout,
+            "max_text_chars": MAX_TEXT_CHARS,
+            "ingest_concurrency": settings.ingest_concurrency,
+        },
+        "stages": list(service.STAGES),
+        "default_collection_id": collections.DEFAULT_COLLECTION_ID,
+    }
+
+
+@router.get("/tags")
+async def list_tags():
+    """Kullanılan etiketler ve kaç belgede geçtikleri (çoktan aza)."""
+    return await db.fetch_all(
+        "SELECT t AS tag, count(*) AS count FROM documents, unnest(tags) AS t GROUP BY t ORDER BY count DESC, lower(t)"
+    )
+
+
+# ---------------------------------------------------------------------------- yükleme
 
 
 @router.post("", status_code=202)
-async def upload_documents(background: BackgroundTasks, files: list[UploadFile] = File(...)):
+async def upload_documents(
+    files: list[UploadFile] = File(...),
+    on_duplicate: OnDuplicate = Form(default="return"),
+    collection_id: UUID | None = Form(default=None),
+    tags: list[str] | None = Form(default=None, description="Tekrarlanabilir; virgülle ayrılmış da olabilir."),
+    metadata: str | None = Form(default=None, description="JSON nesnesi: {\"anahtar\": \"değer\"}"),
+    strategy: Strategy | None = Form(default=None),
+    chunk_size: int | None = Form(default=None, ge=chunking.MIN_SIZE, le=chunking.MAX_SIZE),
+    chunk_overlap: int | None = Form(default=None, ge=0),
+    contextual: bool | None = Form(default=None),
+    semantic_threshold: float | None = Form(default=None, gt=0, lt=1),
+):
+    chunk_settings = _chunk_settings(
+        ChunkingBody(
+            strategy=strategy,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
+            contextual=contextual,
+            semantic_threshold=semantic_threshold,
+        )
+    )
+    try:
+        parsed_metadata = json.loads(metadata) if metadata and metadata.strip() else {}
+    except ValueError as exc:
+        raise HTTPException(400, f"metadata geçerli bir JSON değil: {exc}") from exc
+    if not isinstance(parsed_metadata, dict):
+        raise HTTPException(400, "metadata bir JSON nesnesi olmalı.")
+    clean_metadata = _clean_metadata(parsed_metadata)
+    clean_tags = _clean_tags(tags)
+    target_collection = await _collection_id(collection_id)
+
     limit = settings.max_upload_mb * 1024 * 1024
     created = []
     for upload in files:
@@ -39,6 +311,7 @@ async def upload_documents(background: BackgroundTasks, files: list[UploadFile] 
         document_id = uuid4()
         path = UPLOAD_DIR / f"{document_id}{ext}"
         size = 0
+        digest = hashlib.sha256()
         with path.open("wb") as out:
             while chunk := await upload.read(1024 * 1024):
                 size += len(chunk)
@@ -46,16 +319,202 @@ async def upload_documents(background: BackgroundTasks, files: list[UploadFile] 
                     out.close()
                     path.unlink(missing_ok=True)
                     raise HTTPException(413, f"{filename} {settings.max_upload_mb} MB sınırını aşıyor")
+                digest.update(chunk)
                 out.write(chunk)
 
-        row = await db.fetch_one(
-            f"INSERT INTO documents (id, filename, stored_path, size_bytes) VALUES (%s, %s, %s, %s) "
-            f"RETURNING {COLUMNS}",
-            (document_id, filename, str(path), size),
+        created.append(
+            await _register(
+                document_id=document_id,
+                path=path,
+                filename=filename,
+                size=size,
+                content_hash=digest.hexdigest(),
+                on_duplicate=on_duplicate,
+                collection_id=target_collection,
+                tags=clean_tags,
+                metadata=clean_metadata,
+                chunk_settings=chunk_settings,
+            )
         )
-        background.add_task(ingest_document, document_id, path)
-        created.append(row)
     return created
+
+
+def _url_filename(url: str, title: str, extension: str) -> str:
+    if title:
+        name = store.clean_filename(title)[:120].strip()
+    else:
+        parts = urlsplit(url)
+        tail = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1])
+        name = store.clean_filename(f"{parts.hostname or 'sayfa'} {tail}".strip())
+    return name if name.lower().endswith(extension) else f"{name}{extension}"
+
+
+@router.post("/url", status_code=202)
+async def import_url(body: UrlBody):
+    """Sayfayı indirir (iç ağ adresleri engellenir), gezinme/altbilgi gürültüsünü ayıklar ve ana metni işler."""
+    chunk_settings = _chunk_settings(body)
+    metadata = _clean_metadata(body.metadata)
+    tags = _clean_tags(body.tags)
+    collection_id = await _collection_id(body.collection_id)
+    try:
+        page = await urlfetch.fetch_url(body.url)
+    except urlfetch.UrlError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+    content, title = page.content, ""
+    if page.extension == ".html":
+
+        def inspect() -> tuple[bytes, str, str]:
+            soup = html_text.parse(page.content, page.charset)
+            # Karakter kümesi yalnızca HTTP başlığında olabilir; dosya UTF-8 saklanır ki yeniden işlenebilsin.
+            utf8 = page.content if soup.original_encoding is None else str(soup).encode("utf-8")
+            title, text = html_text.html_to_text(utf8)
+            return utf8, title, text
+
+        content, title, text = await asyncio.to_thread(inspect)
+        if not text.strip():
+            raise HTTPException(422, "Sayfada metin bulunamadı (içerik JavaScript ile yükleniyor olabilir).")
+
+    filename = store.clean_filename(body.filename) if body.filename else _url_filename(page.url, title, page.extension)
+    return await _register_bytes(
+        content,
+        page.extension,
+        filename=filename,
+        on_duplicate=body.on_duplicate,
+        collection_id=collection_id,
+        tags=tags,
+        metadata=metadata,
+        chunk_settings=chunk_settings,
+        source_type="url",
+        source_url=page.url,
+    )
+
+
+@router.post("/text", status_code=202)
+async def create_from_text(body: TextBody):
+    """Yapıştırılan düz metinden (ya da Markdown'dan) belge oluşturur."""
+    if not body.text.strip():
+        raise HTTPException(400, "Metin boş.")
+    chunk_settings = _chunk_settings(body)
+    metadata = _clean_metadata(body.metadata)
+    tags = _clean_tags(body.tags)
+    collection_id = await _collection_id(body.collection_id)
+    extension = ".md" if body.format == "markdown" else ".txt"
+    first_line = body.text.strip().splitlines()[0].lstrip("# ").strip()
+    name = store.clean_filename(body.title or first_line[:60], "Yapıştırılan metin")
+    filename = name if name.lower().endswith(extension) else f"{name}{extension}"
+    return await _register_bytes(
+        body.text.encode("utf-8"),
+        extension,
+        filename=filename,
+        on_duplicate=body.on_duplicate,
+        collection_id=collection_id,
+        tags=tags,
+        metadata=metadata,
+        chunk_settings=chunk_settings,
+        source_type="text",
+    )
+
+
+# ---------------------------------------------------------------------------- yeniden indeksleme / deneme
+
+
+async def _restart(document_id: UUID, body: ChunkingBody | None, *, allowed: tuple[str, ...], reindex: bool) -> str:
+    """Belgeyi saklı dosyasından yeniden işlemeye başlatır. Sonuç: queued | not_found | busy | missing_file."""
+    stored = await store.get_stored(document_id)
+    if stored is None:
+        return "not_found"
+    if stored["status"] not in allowed or service.is_active(document_id):
+        return "busy"
+    path = Path(stored["stored_path"])
+    if not path.exists():
+        return "missing_file"
+    current = service.settings_from(stored["chunking"])
+    chunk_settings = _chunk_settings(body, current) if body is not None else current
+    if not await store.begin_processing(document_id, allowed=allowed):
+        return "busy"
+    service.schedule(document_id, path, stored["filename"], chunk_settings, reindex=reindex)
+    return "queued"
+
+
+_RESTART_ERRORS = {
+    "not_found": (404, "Belge bulunamadı"),
+    "missing_file": (409, "Yüklenen dosya diskte bulunamadı; belgeyi yeniden yükleyin."),
+}
+
+
+@router.post("/reindex", status_code=202)
+async def reindex_documents(body: BulkReindexBody):
+    """Seçilen belgeleri yeni ayarlarla yeniden işler. Yalnızca `document_ids` içindeki belgelere dokunur."""
+    results = []
+    for document_id in dict.fromkeys(body.document_ids):
+        results.append(
+            {
+                "document_id": document_id,
+                "result": await _restart(document_id, body, allowed=("ready", "failed"), reindex=True),
+            }
+        )
+    return {"results": results, "queued": sum(1 for r in results if r["result"] == "queued")}
+
+
+@router.post("/{document_id}/reindex", status_code=202)
+async def reindex_document(document_id: UUID, body: ChunkingBody | None = None):
+    """Belgeyi yüklenmiş dosyasından yeni parçalama ayarlarıyla yeniden işler; eski parçalar yenileriyle değişir."""
+    result = await _restart(document_id, body or ChunkingBody(), allowed=("ready", "failed"), reindex=True)
+    if result == "busy":
+        raise HTTPException(409, "Belge şu anda işleniyor.")
+    if result != "queued":
+        raise HTTPException(*_RESTART_ERRORS[result])
+    return await _require(document_id)
+
+
+@router.post("/{document_id}/retry", status_code=202)
+async def retry_document(document_id: UUID):
+    """Başarısız belgeyi, yüklendiği ayarlarla yeniden işler."""
+    result = await _restart(document_id, None, allowed=("failed",), reindex=False)
+    if result == "busy":
+        raise HTTPException(409, "Yalnızca başarısız (failed) belgeler yeniden denenebilir.")
+    if result != "queued":
+        raise HTTPException(*_RESTART_ERRORS[result])
+    return await _require(document_id)
+
+
+# ---------------------------------------------------------------------------- tek belge
+
+
+@router.get("/{document_id}")
+async def get_document(document_id: UUID):
+    return await _require(document_id)
+
+
+@router.patch("/{document_id}")
+async def update_document(document_id: UUID, body: DocumentUpdate):
+    """Ad, etiketler, üstveri ya da koleksiyon. Yalnızca gönderilen alanlar değişir; etiket ve üstveri bütünüyle
+    yenisiyle değiştirilir."""
+    await _require(document_id)
+    sets: list[str] = []
+    params: list = []
+    fields = body.model_fields_set
+    if "filename" in fields and body.filename is not None:
+        name = store.clean_filename(body.filename, "")
+        if not name:
+            raise HTTPException(400, "Belge adı boş olamaz.")
+        sets.append("filename = %s")
+        params.append(name)
+    if "tags" in fields and body.tags is not None:
+        sets.append("tags = %s")
+        params.append(_clean_tags(body.tags))
+    if "metadata" in fields and body.metadata is not None:
+        sets.append("metadata = %s")
+        params.append(Jsonb(_clean_metadata(body.metadata)))
+    if "collection_id" in fields and body.collection_id is not None:
+        sets.append("collection_id = %s")
+        params.append(await _collection_id(body.collection_id))
+    if sets:
+        await db.execute(
+            f"UPDATE documents SET {', '.join(sets)}, updated_at = now() WHERE id = %s", [*params, document_id]
+        )
+    return await _require(document_id)
 
 
 @router.delete("/{document_id}", status_code=204)
@@ -63,4 +522,94 @@ async def delete_document(document_id: UUID):
     row = await db.fetch_one("DELETE FROM documents WHERE id = %s RETURNING stored_path", (document_id,))
     if row is None:
         raise HTTPException(404, "Belge bulunamadı")
+    service.cancel(document_id)
     Path(row["stored_path"]).unlink(missing_ok=True)
+
+
+@router.get("/{document_id}/text")
+async def document_text(document_id: UUID):
+    """Belgenin çıkarılmış tam metni. Parçaların `char_start` / `char_end` değerleri bu metne göredir."""
+    document = await _require(document_id)
+    pages = await service.load_pages(document)
+    if not pages:
+        if document["status"] == "processing":
+            raise HTTPException(409, "Belge henüz işleniyor; metin hazır değil.")
+        raise HTTPException(404, "Bu belge için çıkarılmış metin yok.")
+    text = chunking.PAGE_SEPARATOR.join(page["content"] for page in pages)
+    return {
+        "document_id": document_id,
+        "filename": document["filename"],
+        "char_count": len(text),
+        "token_estimate": -(-len(text) // 4),
+        "text": text,
+        "pages": [
+            {"page": p["page"], "char_start": p["char_start"], "char_end": p["char_start"] + len(p["content"])}
+            for p in pages
+        ],
+    }
+
+
+@router.get("/{document_id}/file")
+async def download_file(document_id: UUID):
+    """Özgün dosya (URL ve metin kaynaklarında: indirilen sayfa / yapıştırılan metin)."""
+    document = await _require(document_id)
+    stored = await store.get_stored(document_id)
+    path = Path(stored["stored_path"])
+    if not path.exists():
+        raise HTTPException(404, "Yüklenen dosya diskte bulunamadı.")
+    filename = document["filename"]
+    if Path(filename).suffix.lower() != path.suffix.lower():
+        filename += path.suffix  # ad değiştirilirken uzantı atılmış olabilir
+    media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+    return FileResponse(path, filename=filename, media_type=media_type)
+
+
+def _histogram(lengths: list[int], buckets: int = 10) -> list[dict]:
+    if not lengths:
+        return []
+    top = max(lengths)
+    # Kova genişliği 50'nin katına yuvarlanır ki sınırlar okunaklı olsun.
+    width = max(50, -(-top // buckets // 50) * 50)
+    counts = [0] * (top // width + 1)
+    for length in lengths:
+        counts[length // width] += 1
+    return [{"from": i * width, "to": (i + 1) * width - 1, "count": count} for i, count in enumerate(counts)]
+
+
+@router.get("/{document_id}/stats")
+async def document_stats(document_id: UUID):
+    """Parça uzunluğu dağılımı, karakter ve yaklaşık token sayıları (token ≈ karakter / 4)."""
+    document = await _require(document_id)
+    rows = await db.fetch_all(
+        "SELECT length(content) AS n, page FROM chunks WHERE document_id = %s ORDER BY idx", (document_id,)
+    )
+    lengths = [row["n"] for row in rows]
+    chunk_chars = sum(lengths)
+    char_count = document["char_count"]
+    stats = {
+        "document_id": document_id,
+        "filename": document["filename"],
+        "status": document["status"],
+        "chunking": document["chunking"],
+        "page_count": document["page_count"],
+        "chunk_count": len(lengths),
+        # Belgenin çıkarılmış metni; dalga 0 belgelerinde metin ilk kez istenene kadar null.
+        "char_count": char_count,
+        "token_estimate": document["token_estimate"],
+        # Parçaların toplamı örtüşme yüzünden belge metninden uzun olabilir.
+        "chunk_char_count": chunk_chars,
+        "chunk_token_estimate": -(-chunk_chars // 4),
+        "overlap_ratio": round(chunk_chars / char_count - 1, 3) if char_count else None,
+        "chunk_length": None,
+        "histogram": _histogram(lengths),
+    }
+    if lengths:
+        ordered = sorted(lengths)
+        stats["chunk_length"] = {
+            "min": ordered[0],
+            "max": ordered[-1],
+            "mean": round(statistics.fmean(ordered), 1),
+            "median": statistics.median(ordered),
+            "p90": ordered[min(len(ordered) - 1, int(len(ordered) * 0.9))],
+        }
+    return stats

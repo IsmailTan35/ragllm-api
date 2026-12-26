@@ -9,6 +9,7 @@ from pydantic import ValidationError
 from app.config import settings
 from app.llm import ollama
 from app.rag import pipeline, retrieval
+from app.rag import rerank as reranker
 from app.rag.pipeline import RagOptions
 
 DOC = uuid4()
@@ -29,15 +30,29 @@ HIT = {
 @pytest.fixture
 def fakes(monkeypatch):
     """Ollama ve aramayı sahteleriyle değiştirir; yapılan çağrıları kaydeder."""
-    calls = {"embed": [], "search": [], "chat": [], "stream": []}
+    calls = {"embed": [], "search": [], "chat": [], "stream": [], "rerank": []}
 
     async def embed(texts):
         calls["embed"].append(texts)
         return [[0.1, 0.2] for _ in texts]
 
-    async def search(query, embedding, **kwargs):
-        calls["search"].append({"query": query, "embedding": embedding, **kwargs})
+    async def search(queries, **kwargs):
+        # Hat sorguları liste olarak verir; ilk sorgu kullanıcının sorusudur. Dalga 1'de eklenen
+        # seçenekler (ağırlıklar, depo...) ayrı tutulur ki eski beklentiler okunaklı kalsın.
+        calls["search"].append(
+            {
+                "query": queries[0].text,
+                "embedding": queries[0].embedding,
+                **{k: kwargs[k] for k in ("top_k", "mode", "candidates", "document_ids")},
+            }
+        )
+        calls["search_kwargs"] = kwargs
+        calls["queries"] = queries
         return [dict(HIT)]
+
+    async def rerank_score(query, texts):
+        calls["rerank"].append({"query": query, "texts": texts})
+        return [0.5 for _ in texts]
 
     async def chat(messages, temperature=0.0, model=None):
         calls["chat"].append({"messages": messages, "model": model})
@@ -52,6 +67,7 @@ def fakes(monkeypatch):
     monkeypatch.setattr(ollama, "chat", chat)
     monkeypatch.setattr(ollama, "chat_stream", chat_stream)
     monkeypatch.setattr(retrieval, "search", search)
+    monkeypatch.setattr(reranker, "score", rerank_score)
     return calls
 
 
@@ -68,8 +84,12 @@ def test_options_defaults_keep_old_behaviour():
     assert options.candidates == 30
     assert options.temperature == 0.2
     assert options.document_ids is None
-    assert options.rerank is False
+    # rerank verilmezse RERANK ayarına düşer (varsayılan kapalı).
+    assert options.rerank is None
+    assert options.resolved().rerank is settings.rerank
     assert options.query_expansion == "none"
+    assert (options.vector_store, options.native_hybrid, options.ef_search) == (None, False, None)
+    assert options.resolved().vector_store == settings.vector_store
     assert (options.top_k, options.model) == (None, None)
 
 
@@ -85,7 +105,8 @@ def test_options_resolved_fills_from_settings_without_mutating():
 @pytest.mark.parametrize(
     "bad",
     [{"mode": "fuzzy"}, {"top_k": 0}, {"top_k": 51}, {"candidates": 0}, {"temperature": -0.1}, {"unknown": 1},
-     {"document_ids": ["not-a-uuid"]}, {"model": ""}],
+     {"document_ids": ["not-a-uuid"]}, {"model": ""}, {"query_expansion": "fuzzy"}, {"vector_store": "faiss"},
+     {"keyword_ranker": "tfidf"}, {"rrf_k": 0}, {"keyword_weight": -1}, {"rerank_candidates": 0}],
 )
 def test_options_validation(bad):
     with pytest.raises(ValidationError):
@@ -101,8 +122,19 @@ def test_options_are_json_serializable_for_trace():
         "temperature": 0.2,
         "model": settings.llm_model,
         "document_ids": [str(DOC)],
-        "rerank": False,
+        "rerank": settings.rerank,
         "query_expansion": "none",
+        # Dalga 1'de eklenen arama seçenekleri.
+        "vector_weight": retrieval.VECTOR_WEIGHT,
+        "keyword_weight": retrieval.KEYWORD_WEIGHT,
+        "rrf_k": retrieval.RRF_K,
+        "keyword_ranker": retrieval.KEYWORD_RANKER,
+        "code_boost": True,
+        "rerank_candidates": reranker.CANDIDATES,
+        "expansion_queries": 3,
+        "vector_store": settings.vector_store,
+        "native_hybrid": False,
+        "ef_search": None,
     }
     assert ctx.trace.model == settings.llm_model
 
@@ -111,7 +143,13 @@ def test_options_are_json_serializable_for_trace():
 
 
 def test_default_stage_order():
-    assert pipeline.RETRIEVAL_STAGES == [pipeline.rewrite_query, pipeline.embed_query, pipeline.retrieve]
+    assert pipeline.RETRIEVAL_STAGES == [
+        pipeline.rewrite_query,
+        pipeline.expand_query,
+        pipeline.embed_query,
+        pipeline.retrieve,
+        pipeline.rerank,
+    ]
 
 
 def test_answer_event_sequence_and_trace(fakes):

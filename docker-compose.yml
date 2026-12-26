@@ -71,10 +71,43 @@ services:
       CHUNK_OVERLAP: ${CHUNK_OVERLAP:-200}
       CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-3000}
       UPLOAD_DIR: /data/uploads
+      # Arama: reranker ve Qdrant isteğe bağlıdır; kapalıysa backend onlarsız çalışır (depends_on yok).
+      RERANKER_URL: http://reranker:80
+      RERANK: ${RERANK:-false}
+      QDRANT_URL: http://qdrant:6333
+      VECTOR_STORE: ${VECTOR_STORE:-pgvector}
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
       - uploads:/data/uploads
+
+  # Cross-encoder reranker (Hugging Face text-embeddings-inference). İlk açılışta modeli indirir (~2,3 GB).
+  # İmaj etiketi ekran kartı kuşağına göredir: 89-* RTX 40 serisi; başka kartlar için cuda-* ya da cpu-*.
+  reranker:
+    image: ${RERANKER_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:89-1.8}
+    restart: unless-stopped
+    command: ["--model-id", "${RERANK_MODEL:-BAAI/bge-reranker-v2-m3}", "--auto-truncate"]
+    ports:
+      - "127.0.0.1:${RERANKER_PORT:-8081}:80"
+    volumes:
+      - reranker:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  # İkinci vektör deposu. Doğruluk kaynağı PostgreSQL'dir; backend bu indeksi kendiliğinden eşitler.
+  qdrant:
+    image: qdrant/qdrant:v1.16.2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${QDRANT_PORT:-6333}:6333"
+      - "127.0.0.1:${QDRANT_GRPC_PORT:-6334}:6334"
+    volumes:
+      - qdrant:/qdrant/storage
 
   # Arayüz ayrı bir repodadır (ragllm-next-web) ve bu klasörün yanına klonlanmış olmalıdır.
   frontend:
@@ -95,3 +128,7 @@ volumes:
     name: ragllm_ollama
   uploads:
     name: ragllm_uploads
+  reranker:
+    name: ragllm_reranker
+  qdrant:
+    name: ragllm_qdrant

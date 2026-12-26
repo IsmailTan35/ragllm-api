@@ -22,6 +22,18 @@ class Settings:
     upload_dir: str = os.environ.get("UPLOAD_DIR", "./uploads")
     max_upload_mb: int = int(os.environ.get("MAX_UPLOAD_MB", "50"))
     ocr_languages: str = os.environ.get("OCR_LANGUAGES", "tur+eng")
+    # Belge işleme: aynı anda işlenen belge sayısı; URL'den içe aktarmada süre (sn) ve boyut (MB) sınırı.
+    ingest_concurrency: int = int(os.environ.get("INGEST_CONCURRENCY", "2"))
+    url_fetch_timeout: float = float(os.environ.get("URL_FETCH_TIMEOUT", "20"))
+    url_max_mb: int = int(os.environ.get("URL_MAX_MB", "10"))
+    # Arama: varsayılan vektör deposu (pgvector | qdrant), Qdrant ve reranker servisleri.
+    vector_store: str = os.environ.get("VECTOR_STORE", "pgvector")
+    qdrant_url: str = os.environ.get("QDRANT_URL", "http://localhost:6333")
+    qdrant_collection: str = os.environ.get("QDRANT_COLLECTION", "ragllm_chunks")
+    qdrant_hnsw_m: int = int(os.environ.get("QDRANT_HNSW_M", "16"))
+    qdrant_hnsw_ef_construct: int = int(os.environ.get("QDRANT_HNSW_EF_CONSTRUCT", "100"))
+    reranker_url: str = os.environ.get("RERANKER_URL", "http://localhost:8081")
+    rerank: bool = os.environ.get("RERANK", "false").strip().lower() in ("1", "true", "yes", "on")
     cors_origins: list[str] = field(
         default_factory=lambda: _list(os.environ.get("CORS_ORIGINS", "http://localhost:3000"))
     )

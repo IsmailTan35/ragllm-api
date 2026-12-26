@@ -1,32 +1,172 @@
-"""Arama (LLM olmadan): hata ayıklama, arama sayfası ve değerlendirme için."""
+"""Arama (LLM cevabı olmadan): arama sayfası, hata ayıklama ve değerlendirme için.
 
+Ayrıca arama yapılandırması (`GET /api/search/config`) ve vektör depolarının durumu ile Qdrant
+eşitlemesi (`/api/vector-stores`). Ayrıntı: docs/api/retrieval.md.
+"""
+
+import asyncio
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from .. import vectorstores
+from ..config import settings
 from ..llm import ollama
-from ..rag import pipeline, retrieval
-from ..rag.retrieval import SearchMode
+from ..rag import expansion, pipeline, rerank, retrieval
+from ..rag.expansion import ExpansionMode
+from ..rag.retrieval import KeywordRanker, SearchMode
+from ..vectorstores import StoreName, VectorStoreError, sync
+from ..vectorstores import qdrant as qdrant_store
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["arama"])
+
+_sync_task: asyncio.Task | None = None
+
+
+async def startup() -> None:
+    """Qdrant eşitleme görevini başlatır. Qdrant kapalıysa görev arka planda bekler; API etkilenmez."""
+    global _sync_task
+    _sync_task = asyncio.create_task(sync.run(), name="qdrant-sync")
+
+
+async def shutdown() -> None:
+    if _sync_task is not None:
+        _sync_task.cancel()
+        try:
+            await _sync_task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001 - kapanışta görev hatası önemli değil
+            pass
+    await qdrant_store.client.aclose()
+    await rerank.client.aclose()
 
 
 class SearchRequest(BaseModel):
+    """`query` dışındaki alanlar `RagOptions` ile aynıdır; verilmeyenler varsayılanlara düşer."""
+
     query: str = Field(min_length=1, max_length=2000)
     top_k: int | None = Field(default=None, ge=1, le=50)
     mode: SearchMode = "hybrid"
     candidates: int = Field(default=retrieval.CANDIDATES, ge=1, le=500)
     document_ids: list[UUID] | None = None
+    vector_weight: float | None = Field(default=None, ge=0, le=10)
+    keyword_weight: float | None = Field(default=None, ge=0, le=10)
+    rrf_k: int | None = Field(default=None, ge=1, le=1000)
+    keyword_ranker: KeywordRanker | None = None
+    code_boost: bool | None = None
+    rerank: bool | None = None
+    rerank_candidates: int | None = Field(default=None, ge=1, le=200)
+    query_expansion: ExpansionMode | None = None
+    expansion_queries: int | None = Field(default=None, ge=1, le=6)
+    vector_store: StoreName | None = None
+    native_hybrid: bool | None = None
+    ef_search: int | None = Field(default=None, ge=1, le=10000)
+    # Sorgu genişletmede kullanılan LLM; verilmezse LLM_MODEL.
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+
+    def options(self) -> pipeline.RagOptions:
+        return pipeline.RagOptions(**self.model_dump(exclude={"query"}, exclude_none=True))
+
+
+async def _run(body: SearchRequest) -> pipeline.RagContext:
+    try:
+        return await pipeline.search(body.query, body.options())
+    except ollama.OllamaError as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @router.post("/search")
 async def search(body: SearchRequest):
-    options = pipeline.RagOptions(
-        mode=body.mode, top_k=body.top_k, candidates=body.candidates, document_ids=body.document_ids
-    )
+    """En iyi parçalar (yalnızca liste). Aşama süreleri ve üretilen sorgular için `/api/search/detail`."""
+    return (await _run(body)).hits
+
+
+@router.post("/search/detail")
+async def search_detail(body: SearchRequest):
+    """Aynı arama, izleme bilgisiyle: çözülmüş seçenekler, sorgular, aşama süreleri, reranker ve depo durumu."""
+    ctx = await _run(body)
+    return {
+        "query": ctx.query,
+        "queries": [{"kind": q.kind, "text": q.text, "vector": q.vector, "keyword": q.keyword} for q in ctx.queries],
+        "options": ctx.trace.options,
+        "timings": ctx.trace.timings,
+        "extra": ctx.trace.extra,
+        "hits": ctx.hits,
+    }
+
+
+@router.get("/search/config")
+async def search_config():
+    """Arayüzün ayar ekranı için: seçilebilir değerler, varsayılanlar ve isteğe bağlı servislerin durumu."""
+    defaults = pipeline.RagOptions().resolved().model_dump(mode="json")
+    fields = pipeline.RagOptions.model_fields
+    reranker_status, qdrant_status = await asyncio.gather(rerank.status(), vectorstores.get("qdrant").status())
+
+    def limits(name: str) -> dict:
+        out = {}
+        for meta in fields[name].metadata:
+            for key in ("ge", "le"):
+                if getattr(meta, key, None) is not None:
+                    out["min" if key == "ge" else "max"] = getattr(meta, key)
+        return out
+
+    return {
+        "defaults": defaults,
+        "modes": list(retrieval.MODES),
+        "keyword_rankers": list(retrieval.KEYWORD_RANKERS),
+        "query_expansions": list(expansion.MODES),
+        "vector_stores": [
+            {
+                "name": name,
+                "default": name == defaults["vector_store"],
+                "available": True if name == vectorstores.FALLBACK else qdrant_status["available"],
+                "supports_native_hybrid": vectorstores.get(name).supports_native_hybrid,
+            }
+            for name in vectorstores.NAMES
+        ],
+        "reranker": {**reranker_status, "enabled_by_default": settings.rerank},
+        "limits": {
+            name: limits(name)
+            for name in (
+                "top_k", "candidates", "vector_weight", "keyword_weight", "rrf_k",
+                "rerank_candidates", "expansion_queries", "ef_search",
+            )
+        },
+        "embed_model": settings.embed_model,
+        "embed_dim": settings.embed_dim,
+    }
+
+
+@router.get("/vector-stores")
+async def vector_stores():
+    """Her deponun kayıt sayısı, indeks parametreleri ve eşitleme durumu."""
+    pg, qd = await asyncio.gather(vectorstores.get("pgvector").status(), vectorstores.get("qdrant").status())
+    qd["sync"] = sync.snapshot()
+    if qd["available"]:
+        try:
+            qd["sync"]["pending"] = await sync.pending()
+            qd["sync"]["in_sync"] = not (qd["sync"]["pending"]["missing"] or qd["sync"]["pending"]["stale"])
+        except VectorStoreError as exc:
+            qd["sync"]["error"] = str(exc)
+    return {"default": pipeline.RagOptions().resolved().vector_store, "stores": [pg, qd]}
+
+
+async def _reconcile(rebuild: bool) -> dict:
     try:
-        ctx = await pipeline.search(body.query, options)
-    except ollama.OllamaError as exc:
+        return await sync.reconcile(rebuild=rebuild)
+    except VectorStoreError as exc:
         raise HTTPException(503, str(exc)) from exc
-    return ctx.hits
+
+
+@router.post("/vector-stores/qdrant/sync")
+async def qdrant_sync():
+    """Qdrant'ı şimdi eşitler (eksikleri yazar, fazlaları siler). Normalde gerekmez; kendiliğinden yapılır."""
+    return await _reconcile(rebuild=False)
+
+
+@router.post("/vector-stores/qdrant/rebuild")
+async def qdrant_rebuild():
+    """Qdrant koleksiyonunu siler ve PostgreSQL'deki tüm parçalardan baştan kurar."""
+    return await _reconcile(rebuild=True)

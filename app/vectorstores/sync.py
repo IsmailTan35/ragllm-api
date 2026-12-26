@@ -1,0 +1,212 @@
+"""PostgreSQL → Qdrant eşitlemesi.
+
+Doğruluk kaynağı `chunks` tablosudur. Belge işleme kodu Qdrant'ı bilmez; eşitleme şöyle çalışır:
+
+1. `0010_vector_sync.sql` içindeki tetikleyiciler `chunks` her değiştiğinde `chunks_changed` kanalına
+   NOTIFY gönderir, yerinde güncellenen satırların kimliğini `vector_sync_dirty` tablosuna yazar.
+2. `run()` (API açılışında başlatılan arka plan görevi) bu kanalı dinler ve her bildirimde `reconcile()`
+   çağırır. Bildirim kaçsa bile (backend kapalıyken yapılan değişiklik) açılışta ve `POLL_SECONDS`
+   aralığıyla yeniden karşılaştırılır.
+3. `reconcile()` kimlik karşılaştırır: PostgreSQL'de olup Qdrant'ta olmayan parçalar (ve "kirli"
+   işaretlenenler) yazılır, Qdrant'ta olup PostgreSQL'de olmayanlar silinir. Embedding yeniden
+   hesaplanmaz; PostgreSQL'deki vektör kopyalanır.
+
+Aynı veritabanına bağlı birden çok backend örneği olabilir; aynı anda yalnızca biri eşitlesin diye
+PostgreSQL advisory lock kullanılır. Qdrant kapalıysa görev sessizce bekler, API etkilenmez.
+"""
+
+import asyncio
+import json
+import logging
+import time
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime
+
+import psycopg
+
+from .. import db
+from ..config import settings
+from . import sparse
+from .base import VectorStoreError
+from .qdrant import QdrantStore
+
+log = logging.getLogger(__name__)
+
+CHANNEL = "chunks_changed"
+ADVISORY_LOCK_KEY = 7310010
+POLL_SECONDS = 60
+RETRY_SECONDS = 15
+# Bir belge yüklenirken art arda gelen bildirimleri tek eşitlemede toplamak için kısa bekleme.
+DEBOUNCE_SECONDS = 0.3
+READ_BATCH = 200
+
+_ROWS_SQL = """
+SELECT c.id, c.document_id, c.embedding::text AS embedding, length(c.tsv) AS length,
+       (SELECT json_agg(json_build_array(t.lexeme, cardinality(t.positions))) FROM unnest(c.tsv) AS t) AS terms
+FROM chunks c
+WHERE c.id = ANY(%s)
+"""
+
+
+@dataclass
+class SyncState:
+    state: str = "idle"  # idle | syncing | ok | error | unavailable
+    last_sync_at: str | None = None
+    last_duration_ms: float | None = None
+    last_upserted: int = 0
+    last_deleted: int = 0
+    total_upserted: int = 0
+    total_deleted: int = 0
+    runs: int = 0
+    error: str | None = None
+    listening: bool = False
+
+
+state = SyncState()
+_lock = asyncio.Lock()
+
+
+def plan(pg_ids: set[int], store_ids: set[int], dirty_ids: set[int]) -> tuple[list[int], list[int]]:
+    """Kimlik karşılaştırması: (yazılacaklar, silinecekler), ikisi de sıralı."""
+    upsert = (pg_ids - store_ids) | (dirty_ids & pg_ids)
+    delete = store_ids - pg_ids
+    return sorted(upsert), sorted(delete)
+
+
+def row_to_point(row: dict) -> dict:
+    """`_ROWS_SQL` satırını Qdrant noktasına çevirir."""
+    from .qdrant import build_point
+
+    terms = [(lexeme, tf) for lexeme, tf in (row["terms"] or [])]
+    vector = sparse.document_vector(terms, row["length"])
+    return build_point(row["id"], row["document_id"], json.loads(row["embedding"]), vector)
+
+
+async def reconcile(store: QdrantStore | None = None, *, rebuild: bool = False) -> dict:
+    """Qdrant'ı PostgreSQL ile eşitler; `rebuild` ise koleksiyonu silip baştan kurar.
+
+    Başka bir örnek o anda eşitliyorsa `{"skipped": True}` döner. Qdrant'a ulaşılamazsa
+    `VectorStoreError` fırlatır (durum `state` içine de yazılır).
+    """
+    store = store or QdrantStore()
+    async with _lock:
+        started = time.perf_counter()
+        async with db.pool.connection() as conn:
+            await conn.set_autocommit(True)
+            try:
+                cur = await conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (ADVISORY_LOCK_KEY,))
+                if not (await cur.fetchone())["ok"]:
+                    return {"skipped": True, "reason": "başka bir örnek eşitliyor"}
+                try:
+                    state.state = "syncing"
+                    result = await _reconcile_locked(conn, store, rebuild)
+                finally:
+                    await conn.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK_KEY,))
+            except VectorStoreError as exc:
+                state.state, state.error = "unavailable", str(exc)
+                raise
+            except Exception as exc:
+                state.state, state.error = "error", f"{type(exc).__name__}: {exc}"
+                raise
+            finally:
+                await conn.set_autocommit(False)
+        duration = round((time.perf_counter() - started) * 1000, 1)
+        state.state, state.error = "ok", None
+        state.last_sync_at = datetime.now(UTC).isoformat(timespec="seconds")
+        state.last_duration_ms = duration
+        state.last_upserted, state.last_deleted = result["upserted"], result["deleted"]
+        state.total_upserted += result["upserted"]
+        state.total_deleted += result["deleted"]
+        state.runs += 1
+        if result["upserted"] or result["deleted"] or rebuild:
+            log.info(
+                "Qdrant eşitlendi: %d yazıldı, %d silindi (%.0f ms)", result["upserted"], result["deleted"], duration
+            )
+        return {**result, "duration_ms": duration}
+
+
+async def _reconcile_locked(conn, store: QdrantStore, rebuild: bool) -> dict:
+    if rebuild and await store.collection_info() is not None:
+        await store.drop_collection()
+    created = await store.ensure_collection()
+
+    pg_ids = {row["id"] for row in await (await conn.execute("SELECT id FROM chunks")).fetchall()}
+    dirty = {row["chunk_id"] for row in await (await conn.execute("SELECT chunk_id FROM vector_sync_dirty")).fetchall()}
+    store_ids = set() if created else await store.list_ids()
+    upsert_ids, delete_ids = plan(pg_ids, store_ids, dirty)
+
+    upserted = 0
+    for start in range(0, len(upsert_ids), READ_BATCH):
+        batch = upsert_ids[start : start + READ_BATCH]
+        rows = await (await conn.execute(_ROWS_SQL, (batch,))).fetchall()
+        await store.upsert([row_to_point(row) for row in rows])
+        upserted += len(rows)
+    await store.delete(delete_ids)
+    if dirty:
+        await conn.execute("DELETE FROM vector_sync_dirty WHERE chunk_id = ANY(%s)", (sorted(dirty),))
+    return {
+        "upserted": upserted,
+        "deleted": len(delete_ids),
+        "postgres_count": len(pg_ids),
+        "rebuilt": rebuild,
+        "collection_created": created,
+    }
+
+
+async def pending() -> dict:
+    """Eşitlenmeyi bekleyen değişiklik sayısı (PostgreSQL ile Qdrant kimlik farkı)."""
+    store = QdrantStore()
+    pg_ids = {row["id"] for row in await db.fetch_all("SELECT id FROM chunks")}
+    dirty = {row["chunk_id"] for row in await db.fetch_all("SELECT chunk_id FROM vector_sync_dirty")}
+    store_ids = await store.list_ids() if await store.collection_info() is not None else set()
+    upsert_ids, delete_ids = plan(pg_ids, store_ids, dirty)
+    return {"missing": len(upsert_ids), "stale": len(delete_ids), "postgres_count": len(pg_ids)}
+
+
+def snapshot() -> dict:
+    return asdict(state)
+
+
+async def _safe_reconcile() -> bool:
+    try:
+        await reconcile()
+        return True
+    except VectorStoreError as exc:
+        # Qdrant isteğe bağlıdır; kapalıyken her denemede log basma.
+        log.debug("Qdrant eşitlenemedi: %s", exc)
+    except Exception:  # noqa: BLE001 - arka plan görevi hiçbir hatada ölmemeli
+        log.exception("Qdrant eşitlemesi hata verdi")
+    return False
+
+
+async def run() -> None:
+    """Arka plan görevi: açılışta eşitler, sonra `chunks_changed` bildirimlerini dinler."""
+    announced = False
+    while True:
+        try:
+            ok = await _safe_reconcile()
+            if not ok and not announced:
+                log.info("Qdrant'a ulaşılamıyor (%s); arama pgvector ile sürer, eşitleme arka planda denenecek.",
+                         settings.qdrant_url)
+                announced = True
+            if ok:
+                announced = False
+            async with await psycopg.AsyncConnection.connect(settings.database_url, autocommit=True) as conn:
+                await conn.execute(f"LISTEN {CHANNEL}")
+                state.listening = True
+                while True:
+                    # Bildirim gelirse hemen, gelmezse ok durumunda POLL, hata durumunda RETRY aralığıyla dene.
+                    timeout = POLL_SECONDS if ok else RETRY_SECONDS
+                    got = [n async for n in conn.notifies(timeout=timeout, stop_after=1)]
+                    if got:
+                        await asyncio.sleep(DEBOUNCE_SECONDS)
+                        async for _ in conn.notifies(timeout=0, stop_after=1000):
+                            pass
+                    ok = await _safe_reconcile()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - veritabanı bağlantısı koptuysa yeniden bağlan
+            log.warning("Eşitleme dinleyicisi koptu, yeniden bağlanılacak", exc_info=True)
+        finally:
+            state.listening = False
+        await asyncio.sleep(RETRY_SECONDS)

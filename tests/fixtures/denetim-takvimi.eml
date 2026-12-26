@@ -1,0 +1,47 @@
+Subject: =?utf-8?q?Tedarik=C3=A7i?= denetimi takvimi
+From: Nermin Aksoy <nermin.aksoy@ornek-sirket.example>
+To: kalite-ekibi@ornek-sirket.example
+Date: Mon, 09 Mar 2026 09:15:00 +0300
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="===============4800402558479128010=="
+
+--===============4800402558479128010==
+Content-Type: multipart/alternative;
+ boundary="===============4442579213099842417=="
+
+--===============4442579213099842417==
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Merhaba,
+
+Demirta=C5=9F End=C3=BCstri tedarik=C3=A7i denetimi 24 Mart Sal=C4=B1 g=C3=BC=
+n=C3=BC Kayseri tesisinde yap=C4=B1lacakt=C4=B1r. Denetim ekibi sabah 08:40 u=
+=C3=A7a=C4=9F=C4=B1yla gidecek; denetim formu QF-218 kullan=C4=B1lacakt=C4=B1=
+r.
+
+L=C3=BCtfen eksik sertifikalar=C4=B1 20 Mart'a kadar bana iletin.
+
+=C4=B0yi =C3=A7al=C4=B1=C5=9Fmalar,
+Nermin
+
+--===============4442579213099842417==
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+MIME-Version: 1.0
+
+<html><body><p>Merhaba,</p><p>Demirta=C5=9F End=C3=BCstri tedarik=C3=A7i dene=
+timi 24 Mart Sal=C4=B1 g=C3=BCn=C3=BC yap=C4=B1lacakt=C4=B1r.</p></body></htm=
+l>
+
+--===============4442579213099842417==--
+
+--===============4800402558479128010==
+Content-Type: application/pdf
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="denetim-formu.pdf"
+MIME-Version: 1.0
+
+JVBERi0xLjQgc2FodGUgZWs=
+
+--===============4800402558479128010==--

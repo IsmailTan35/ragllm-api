@@ -1,4 +1,4 @@
-"""RAG hattı: sorgu yeniden yazma → embedding → arama → LLM.
+"""RAG hattı: sorgu yeniden yazma → sorgu genişletme → embedding → arama → reranker → LLM.
 
 Giriş noktaları:
 - `answer(ctx)`: sohbet uç noktasının kullandığı tek giriş; `sources`, `token`, `error` olaylarını üretir.
@@ -23,10 +23,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .. import vectorstores
 from ..config import settings
 from ..llm import ollama
-from . import prompts, retrieval
-from .retrieval import SearchMode
+from ..vectorstores import StoreName
+from . import expansion, prompts, retrieval
+from . import rerank as reranker
+from .expansion import ExpansionMode, expand_query
+from .rerank import rerank
+from .retrieval import KeywordRanker, SearchMode, SearchQuery
 from .tracing import Trace
 
 log = logging.getLogger(__name__)
@@ -49,16 +54,38 @@ class RagOptions(BaseModel):
     model: str | None = Field(default=None, min_length=1, max_length=200)
     # Verilirse arama yalnızca bu belgelerde yapılır.
     document_ids: list[UUID] | None = None
-    # Aşağıdaki ikisi şimdilik yalnızca alan olarak var (ize yazılır); davranışı sonraki dalga ekleyecek.
-    rerank: bool = False
-    query_expansion: str = Field(default="none", max_length=50)
+    # Hibrit birleştirme (ağırlıklı RRF): parçanın puanı = Σ ağırlık / (rrf_k + listedeki sıra).
+    vector_weight: float = Field(default=retrieval.VECTOR_WEIGHT, ge=0, le=10)
+    keyword_weight: float = Field(default=retrieval.KEYWORD_WEIGHT, ge=0, le=10)
+    rrf_k: int = Field(default=retrieval.RRF_K, ge=1, le=1000)
+    # Anahtar kelime adaylarının sıralaması: ts_rank_cd (PostgreSQL) ya da bm25 (nadir terim daha değerli).
+    keyword_ranker: KeywordRanker = retrieval.KEYWORD_RANKER
+    # Kısa, kod benzeri sorgularda ("RMA-4471") anahtar kelime listesini öne al (bkz. retrieval.is_code_query).
+    code_boost: bool = True
+    # Cross-encoder ile yeniden sıralama; None ise RERANK ayarı. Servis kapalıysa atlanır (ize yazılır).
+    rerank: bool | None = None
+    # Reranker'a verilen aday sayısı (aramanın ilk N sonucu); top_k'dan küçükse top_k kullanılır.
+    rerank_candidates: int = Field(default=reranker.CANDIDATES, ge=1, le=200)
+    # Sorgu genişletme: none, multi_query (LLM soruyu yeniden yazar), hyde (LLM varsayımsal cevap yazar).
+    query_expansion: ExpansionMode = "none"
+    # multi_query'de üretilen ek sorgu sayısı.
+    expansion_queries: int = Field(default=expansion.QUERIES, ge=1, le=6)
+    # Vektör deposu: pgvector ya da qdrant; None ise VECTOR_STORE ayarı. Depo kapalıysa pgvector'e dönülür.
+    vector_store: StoreName | None = None
+    # mode=hybrid iken birleştirmeyi deponun kendisi yapsın (Qdrant: yoğun + seyrek BM25 vektör, sunucuda RRF).
+    native_hybrid: bool = False
+    # HNSW arama genişliği (pgvector hnsw.ef_search, Qdrant hnsw_ef); None ise deponun varsayılanı.
+    ef_search: int | None = Field(default=None, ge=1, le=10000)
 
     def resolved(self) -> "RagOptions":
         """None bırakılan alanları ayarlardan doldurur."""
+        store = self.vector_store or settings.vector_store
         return self.model_copy(
             update={
                 "top_k": self.top_k or settings.top_k,
                 "model": self.model or settings.llm_model,
+                "rerank": settings.rerank if self.rerank is None else self.rerank,
+                "vector_store": store if store in vectorstores.NAMES else vectorstores.FALLBACK,
             }
         )
 
@@ -73,6 +100,9 @@ class RagContext:
     history: list[dict] = field(default_factory=list)
     # Aramada kullanılan sorgu (takip sorularında yeniden yazılmış hali).
     query: str = ""
+    # Aramada kullanılan tüm sorgular: ilki `query`, sonrakiler sorgu genişletmenin ürettikleri.
+    queries: list[SearchQuery] = field(default_factory=list)
+    # İlk sorgunun embedding'i (geriye dönük; tüm vektörler `queries` içindedir).
     embedding: list[float] | None = None
     # Arama sonuçları, modele verilecek sırayla.
     hits: list[dict] = field(default_factory=list)
@@ -117,26 +147,50 @@ async def rewrite_query(ctx: RagContext) -> None:
 
 
 async def embed_query(ctx: RagContext) -> None:
+    """Vektör aramasına girecek tüm sorguları tek çağrıda embedding'e çevirir."""
+    if not ctx.queries:
+        ctx.queries = [SearchQuery(ctx.query)]
     if not retrieval.uses_embedding(ctx.options.mode):
         return
+    targets = [q for q in ctx.queries if q.vector]
     with ctx.trace.span("embed"):
-        [ctx.embedding] = await ollama.embed([ctx.query])
+        vectors = await ollama.embed([q.text for q in targets])
+    for query, vector in zip(targets, vectors, strict=True):
+        query.embedding = vector
+    ctx.embedding = ctx.queries[0].embedding
+
+
+def retrieval_limit(options: RagOptions) -> int:
+    """Aramadan istenen parça sayısı: reranker açıksa ona verilecek aday sayısı, değilse top_k."""
+    return max(options.top_k, options.rerank_candidates) if options.rerank else options.top_k
 
 
 async def retrieve(ctx: RagContext) -> None:
+    options = ctx.options
+    info: dict = {}
     with ctx.trace.span("search"):
         ctx.hits = await retrieval.search(
-            ctx.query,
-            ctx.embedding,
-            top_k=ctx.options.top_k,
-            mode=ctx.options.mode,
-            candidates=ctx.options.candidates,
-            document_ids=ctx.options.document_ids,
+            ctx.queries or [SearchQuery(ctx.query, embedding=ctx.embedding)],
+            top_k=retrieval_limit(options),
+            mode=options.mode,
+            candidates=options.candidates,
+            document_ids=options.document_ids,
+            vector_weight=options.vector_weight,
+            keyword_weight=options.keyword_weight,
+            rrf_k=options.rrf_k,
+            keyword_ranker=options.keyword_ranker,
+            code_boost=options.code_boost,
+            vector_store=options.vector_store,
+            native_hybrid=options.native_hybrid,
+            ef_search=options.ef_search,
+            info=info,
         )
+    if info:
+        ctx.trace.extra["vector_store"] = info
 
 
 # LLM'den önce sırayla çalışan aşamalar. Yeni aşamalar buraya eklenir (bkz. modül açıklaması).
-RETRIEVAL_STAGES: list[Stage] = [rewrite_query, embed_query, retrieve]
+RETRIEVAL_STAGES: list[Stage] = [rewrite_query, expand_query, embed_query, retrieve, rerank]
 
 
 async def run_retrieval(ctx: RagContext) -> None:
