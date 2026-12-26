@@ -1,4 +1,4 @@
-"""Parçalama stratejileri: recursive, markdown, sentence, semantic; başlık yolu, karakter aralığı, ayarlar."""
+"""Chunking strategies: recursive, markdown, sentence, semantic; heading path, character range, settings."""
 
 import asyncio
 
@@ -52,7 +52,7 @@ def sentences(text: str) -> list[str]:
     return [text[s:e] for s, e in split_sentences(text)]
 
 
-# ---------------------------------------------------------------------------- ayarlar
+# ---------------------------------------------------------------------------- settings
 
 
 def test_settings_defaults_match_wave0():
@@ -86,11 +86,11 @@ def test_semantic_requires_embedder():
         run([(None, MARKDOWN)], strategy="semantic")
 
 
-# ---------------------------------------------------------------------------- ortak değişmezler
+# ---------------------------------------------------------------------------- common invariants
 
 
 async def fake_embed(texts: list[str]) -> list[list[float]]:
-    """Konu kelimesine göre yön veren sahte embedding: aynı konudaki cümleler aynı vektörü alır."""
+    """Fake embedding steered by the topic word: sentences on the same topic get the same vector."""
     topics = ["izin", "kıdem", "rapor", "sunucu", "yedek"]
     return [[1.0 if topic in text.replace("İ", "i").lower() else 0.01 for topic in topics] for text in texts]
 
@@ -104,7 +104,7 @@ def test_every_chunk_is_exact_slice_of_full_text(strategy):
     for chunk in chunks:
         assert chunk.text == text[chunk.start : chunk.end]
         assert chunk.text == chunk.text.strip() and chunk.text
-    # Sıra korunur ve hiçbir parça sayfa sınırını aşmaz.
+    # Order is preserved and no chunk crosses a page boundary.
     assert [c.start for c in chunks] == sorted(c.start for c in chunks)
     second_page_start = page_offsets(pages)[1]
     for chunk in chunks:
@@ -119,7 +119,7 @@ def test_empty_pages_give_no_chunks(strategy):
 
 
 def test_strategies_produce_different_chunks():
-    # Başlıklı bölümler + konu değiştiren başlıksız uzun bir bölüm: dört strateji de farklı böler.
+    # Headed sections + a long unheaded section that changes topic: all four strategies split differently.
     body = "İzin talebi portal üzerinden yapılır. " * 4 + "Sunucu günlükleri otuz gün saklanır. " * 4
     text = normalize(MARKDOWN + "\n\n## Karışık\n\n" + body)
     results = {}
@@ -149,7 +149,7 @@ def test_recursive_matches_wave0_chunk_text():
 def test_recursive_heading_path_is_path_at_chunk_start():
     chunks = run([(None, MARKDOWN)], strategy="recursive", size=200, overlap=0)
     assert chunks[0].heading_path == ("İzin Politikası",)
-    # Yol, parçanın BAŞINDA geçerli olandır: gövdeden sonra gelen başlık sonraki parçanın yoluna girer.
+    # The path is the one in effect at the START of the chunk: a heading after the body goes into the next chunk's path.
     assert [c.heading_path for c in chunks] == [
         ("İzin Politikası",),
         ("İzin Politikası", "İzin Süreleri"),
@@ -182,7 +182,7 @@ def test_markdown_splits_on_headings_with_hierarchy():
     ]
     assert chunks[1].text.startswith("## İzin Süreleri")
     assert "Kıdem Hesabı" not in chunks[1].text
-    # Kod bloğundaki "#" satırı yeni bölüm açmaz.
+    # A "#" line in a code block does not open a new section.
     assert "bu bir başlık değil" in chunks[-1].text
 
 
@@ -190,7 +190,7 @@ def test_markdown_merges_heading_without_body_into_next_section():
     text = normalize("# Kitap\n\n## Bölüm 1\n\nGövde metni burada.\n\n## Bölüm 2\n\nİkinci gövde.")
     chunks = run([(None, text)], strategy="markdown", size=500, overlap=0)
     assert [c.text.split("\n")[0] for c in chunks] == ["# Kitap", "## Bölüm 2"]
-    # Parça art arda iki başlıkla başlıyor: ikisi de yoldadır.
+    # The chunk starts with two consecutive headings: both are in the path.
     assert chunks[0].heading_path == ("Kitap", "Bölüm 1")
     assert chunks[1].heading_path == ("Kitap", "Bölüm 2")
     assert "Gövde metni" in chunks[0].text
@@ -283,7 +283,7 @@ def test_sentence_strategy_packs_whole_sentences_with_overlap():
         assert chunk.text.startswith("Bu ") and chunk.text.endswith(".")
         assert len(chunk.text) <= 200
     for previous, current in zip(chunks, chunks[1:], strict=False):
-        # Yeni parça, öncekinin son cümlesini tekrar eder (örtüşme tam cümledir).
+        # The new chunk repeats the last sentence of the previous one (the overlap is a whole sentence).
         assert previous.start < current.start < previous.end
         assert text[current.start : previous.end].startswith("Bu ")
 
@@ -306,7 +306,7 @@ def test_sentence_longer_than_size_is_split_at_words():
 
 def test_semantic_breaks_use_threshold_or_percentile():
     assert semantic_breaks([0.9, 0.2, 0.8, 0.85], 0.5) == frozenset({2})
-    # Eşik verilmezse en düşük benzerlikler seçilir.
+    # If no threshold is given, the lowest similarities are chosen.
     assert 2 in semantic_breaks([0.9, 0.2, 0.8, 0.85], None)
     assert semantic_breaks([], None) == frozenset()
 
@@ -337,7 +337,7 @@ def test_semantic_embeds_one_group_per_sentence_in_a_single_pass():
 
     text = normalize("İzin bir. İzin iki. Sunucu üç. Sunucu dört. Yedek beş.")
     run([(None, text)], strategy="semantic", size=500, overlap=0, embed=counting)
-    # 5 cümle: her cümleden başlayan grup + ilk cümlenin kendisi.
+    # 5 sentences: the group starting at each sentence + the first sentence itself.
     assert calls == [6]
 
 
@@ -347,7 +347,7 @@ def test_cosine():
     assert chunking.cosine([0, 0], [1, 1]) == 0
 
 
-# ---------------------------------------------------------------------------- bağlamsal parça
+# ---------------------------------------------------------------------------- contextual chunk
 
 
 def test_contextual_embedding_text_prefixes_name_and_heading_path():
@@ -356,6 +356,6 @@ def test_contextual_embedding_text_prefixes_name_and_heading_path():
     assert embedding_text(chunk, "kilavuz.md", contextual=True) == (
         "Belge: kilavuz.md\nBaşlık: Kılavuz > Kurulum\n\nGövde metni."
     )
-    # Saklanan metin değişmez.
+    # The stored text is unchanged.
     assert chunk.text == "Gövde metni."
     assert embedding_text(Chunk("x", 0, 1), "a.txt", contextual=True) == "Belge: a.txt\n\nx"

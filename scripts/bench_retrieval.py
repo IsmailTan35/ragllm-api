@@ -1,30 +1,30 @@
-"""Arama yapılandırmalarını aynı sorularla karşılaştırır: İsabet@1/@3/@6, MRR ve aşama gecikmeleri.
+"""Compares search configurations on the same questions: Hit@1/@3/@6, MRR and stage latencies.
 
-`scripts/eval.py` tek bir yapılandırmayı ölçer; bu betik bir yapılandırma listesini (ya da hazır bir
-deney kümesini) art arda çalıştırıp Markdown tablosu basar. Sohbetle aynı arama aşamalarını
-(`app.rag.pipeline.search`) kullanır; cevap üretilmez.
+`scripts/eval.py` measures a single configuration; this script runs a list of configurations (or a ready
+preset) one after another and prints a Markdown table. It uses the same search stages as chat
+(`app.rag.pipeline.search`); no answer is generated.
 
-Çalıştırma (PowerShell; sorular stdin'den, `eval.py` ile aynı biçimde):
+Running (PowerShell; questions from stdin, in the same format as `eval.py`):
 
     $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
     Get-Content eval\\questions.jsonl -Encoding utf8 |
         docker compose exec -T backend python -m scripts.bench_retrieval --preset modes
 
-Seçenekler:
-    --preset AD            hazır deney kümesi (birden çok verilebilir): modes, fusion, ranker, rerank,
-                           expansion, stores, ef, default
-    --config "ad:k=v,k=v"  tek yapılandırma; anahtarlar RagOptions alanlarıdır (birden çok verilebilir)
-                           ör. --config "bm25-kw0.3:keyword_ranker=bm25,keyword_weight=0.3,rrf_k=10"
-    --first N / --skip N   soruların ilk N tanesi / ilk N tanesini atla (ör. özgün 30 soru: --first 30)
-    --repeat N             her soruyu N kez çalıştır; gecikme yüzdelikleri tüm tekrarlardan hesaplanır
-    --cache                embedding ve LLM (sorgu genişletme) çağrılarını bellekte sakla: ızgara
-                           aramalarını hızlandırır, ama embed/expand süreleri anlamsızlaşır
-    --all-docs             aramayı değerlendirme belgeleriyle sınırlama (varsayılan: veritabanında
-                           başka belge varsa yalnızca soruların beklediği dosyalarda aranır)
-    --verbose              her yapılandırma için ilk sırada bulunamayan soruları yaz
-    --json DOSYA           sonuçları JSON olarak da yaz
+Options:
+    --preset NAME           ready preset (can be given several times): modes, fusion, ranker, rerank,
+                            expansion, stores, ef, default
+    --config "name:k=v,k=v" single configuration; the keys are RagOptions fields (can be given several times)
+                            e.g. --config "bm25-kw0.3:keyword_ranker=bm25,keyword_weight=0.3,rrf_k=10"
+    --first N / --skip N    the first N questions / skip the first N (e.g. the original 30 questions: --first 30)
+    --repeat N              run each question N times; latency percentiles are computed over all repeats
+    --cache                 keep the embedding and LLM (query expansion) calls in memory: speeds up grid
+                            searches, but the embed/expand timings become meaningless
+    --all-docs              do not limit the search to the evaluation documents (default: if the database
+                            has other documents, only the files the questions expect are searched)
+    --verbose               for each configuration, print the questions not found at rank 1
+    --json FILE             also write the results as JSON
 
-Gecikmeler GPU'yu ve veritabanını paylaşan başka işlerden etkilenir; birkaç kez ölçüp karşılaştırın.
+Latencies are affected by other jobs sharing the GPU and the database; measure a few times and compare.
 """
 
 import argparse
@@ -50,7 +50,7 @@ def parse_value(text: str):
 
 
 def parse_config(spec: str) -> tuple[str, dict]:
-    """ "ad:anahtar=değer,anahtar=değer" → (ad, seçenekler). Ad verilmezse belirtimin kendisi ad olur."""
+    """ "name:key=value,key=value" → (name, options). If no name is given, the spec itself becomes the name."""
     name, sep, rest = spec.partition(":")
     if not sep:
         name, rest = spec, spec
@@ -64,7 +64,7 @@ def parse_config(spec: str) -> tuple[str, dict]:
 
 
 def preset(name: str) -> list[tuple[str, dict]]:
-    """Hazır deney kümeleri. Her öğe (ad, RagOptions alanları)."""
+    """Ready presets. Each item is (name, RagOptions fields)."""
     if name == "default":
         return [("varsayılan", {})]
     if name == "modes":
@@ -119,7 +119,7 @@ def preset(name: str) -> list[tuple[str, dict]]:
 
 
 def percentile(values: list[float], p: float) -> float | None:
-    """En yakın sıra yöntemiyle yüzdelik (p: 0–100)."""
+    """Percentile by the nearest-rank method (p: 0–100)."""
     if not values:
         return None
     ordered = sorted(values)
@@ -127,7 +127,7 @@ def percentile(values: list[float], p: float) -> float | None:
 
 
 def expected_files(case: dict) -> set[str]:
-    """Sorunun beklenen belgeleri; `scripts.eval` ile aynı sayım (çok belgeli soruda herhangi biri isabettir)."""
+    """The question's expected documents; counted as in `scripts.eval` (any one is a hit for multi-doc questions)."""
     return {case["expected_file"], *(case.get("expected_files") or [])}
 
 
@@ -139,7 +139,7 @@ def first_rank(hits: list[dict], case: dict) -> int | None:
 
 
 def summarize(ranks: list[int | None], ks: tuple[int, ...] = KS) -> dict:
-    """İsabet@K (K başına) ve en büyük K için MRR; bulunamayan sorular 0 sayılır."""
+    """Hit@K (per K) and MRR for the largest K; questions not found count as 0."""
     total = len(ranks)
     top = max(ks)
     return {
@@ -170,7 +170,7 @@ def format_table(results: list[dict]) -> str:
 
 
 def install_cache() -> None:
-    """Embedding ve LLM çağrılarını bellekte saklar (aynı girdi → aynı çıktı; sıcaklık 0)."""
+    """Keeps embedding and LLM calls in memory (same input → same output; temperature 0)."""
     embed, chat = ollama.embed, ollama.chat
     embed_cache: dict[str, list[float]] = {}
     chat_cache: dict[str, str] = {}
@@ -193,9 +193,9 @@ def install_cache() -> None:
 
 
 async def eval_document_ids(cases: list[dict]) -> list | None:
-    """Veritabanında değerlendirme belgeleri dışında belge varsa, aramayı beklenen dosyalarla sınırlar.
+    """If the database has documents other than the evaluation ones, limits the search to the expected files.
 
-    Aynı adla birden çok belge varsa en eskisi alınır. Başka belge yoksa None (filtre yok) döner.
+    If several documents share a name, the oldest is used. Returns None (no filter) if there are no others.
     """
     names = sorted({name for case in cases for name in expected_files(case)})
     rows = await db.fetch_all(
@@ -227,7 +227,7 @@ async def run_config(name: str, overrides: dict, cases: list[dict], repeat: int,
             for stage in STAGES:
                 if f"{stage}_ms" in ctx.trace.timings:
                     timings[stage].append(ctx.trace.timings[f"{stage}_ms"])
-            # Sessiz geri düşüşler (reranker ya da depo kapalı) ölçümü yanıltmasın.
+            # Silent fallbacks (reranker or store down) must not distort the measurement.
             for key in ("rerank", "vector_store", "expansion"):
                 error = ctx.trace.extra.get(key, {}).get("error")
                 if error:

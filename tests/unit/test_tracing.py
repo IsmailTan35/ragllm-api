@@ -1,4 +1,4 @@
-"""İz nesnesi: süre ölçümü ve parça özeti."""
+"""Trace object: duration measurement and chunk summary."""
 
 import json
 import time
@@ -70,10 +70,10 @@ def test_summarize_hits_drops_content_and_numbers_sources():
     assert [h["chunk_id"] for h in summary] == [5, 9]
     assert all("content" not in h and "id" not in h for h in summary)
     assert summary[0]["keyword_rank"] == 1 and summary[1]["vector_rank"] is None
-    # Bilinmeyen sayısal alanlar korunur; metin ve bool alanlar alınmaz.
+    # Unknown numeric fields are kept; text and bool fields are not taken.
     assert summary[1]["rerank_score"] == 0.7
     assert "used" not in summary[1] and "note" not in summary[1]
-    # UUID içerse de JSON'a çevrilebilir.
+    # It can be converted to JSON even if it contains a UUID.
     assert json.loads(to_json(summary))[0]["document_id"] == str(document_id)
 
 

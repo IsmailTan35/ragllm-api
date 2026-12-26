@@ -1,7 +1,7 @@
-"""Arama (LLM cevabı olmadan): arama sayfası, hata ayıklama ve değerlendirme için.
+"""Search (without an LLM answer): for the search page, debugging and evaluation.
 
-Ayrıca arama yapılandırması (`GET /api/search/config`) ve vektör depolarının durumu ile Qdrant
-eşitlemesi (`/api/vector-stores`). Ayrıntı: docs/api/retrieval.md.
+Also the search configuration (`GET /api/search/config`), the status of the vector stores and Qdrant
+sync (`/api/vector-stores`). Details: docs/api/retrieval.md.
 """
 
 import asyncio
@@ -27,7 +27,7 @@ _sync_task: asyncio.Task | None = None
 
 
 async def startup() -> None:
-    """Qdrant eşitleme görevini başlatır. Qdrant kapalıysa görev arka planda bekler; API etkilenmez."""
+    """Starts the Qdrant sync task. If Qdrant is down the task waits in the background; the API is not affected."""
     global _sync_task
     _sync_task = asyncio.create_task(sync.run(), name="qdrant-sync")
 
@@ -37,14 +37,14 @@ async def shutdown() -> None:
         _sync_task.cancel()
         try:
             await _sync_task
-        except (asyncio.CancelledError, Exception):  # noqa: BLE001 - kapanışta görev hatası önemli değil
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001 - a task error at shutdown does not matter
             pass
     await qdrant_store.client.aclose()
     await rerank.client.aclose()
 
 
 class SearchRequest(BaseModel):
-    """`query` dışındaki alanlar `RagOptions` ile aynıdır; verilmeyenler varsayılanlara düşer."""
+    """The fields other than `query` are the same as `RagOptions`; those not given fall back to the defaults."""
 
     query: str = Field(min_length=1, max_length=2000)
     top_k: int | None = Field(default=None, ge=1, le=50)
@@ -63,7 +63,7 @@ class SearchRequest(BaseModel):
     vector_store: StoreName | None = None
     native_hybrid: bool | None = None
     ef_search: int | None = Field(default=None, ge=1, le=10000)
-    # Sorgu genişletmede kullanılan LLM; verilmezse LLM_MODEL.
+    # The LLM used for query expansion; LLM_MODEL if not given.
     model: str | None = Field(default=None, min_length=1, max_length=200)
 
     def options(self) -> pipeline.RagOptions:
@@ -79,13 +79,13 @@ async def _run(body: SearchRequest) -> pipeline.RagContext:
 
 @router.post("/search")
 async def search(body: SearchRequest):
-    """En iyi parçalar (yalnızca liste). Aşama süreleri ve üretilen sorgular için `/api/search/detail`."""
+    """The best chunks (list only). For stage durations and the generated queries use `/api/search/detail`."""
     return (await _run(body)).hits
 
 
 @router.post("/search/detail")
 async def search_detail(body: SearchRequest):
-    """Aynı arama, izleme bilgisiyle: çözülmüş seçenekler, sorgular, aşama süreleri, reranker ve depo durumu."""
+    """The same search with trace info: resolved options, queries, stage durations, reranker and store status."""
     ctx = await _run(body)
     return {
         "query": ctx.query,
@@ -99,7 +99,7 @@ async def search_detail(body: SearchRequest):
 
 @router.get("/search/config")
 async def search_config():
-    """Arayüzün ayar ekranı için: seçilebilir değerler, varsayılanlar ve isteğe bağlı servislerin durumu."""
+    """For the UI's settings screen: selectable values, defaults and the status of the optional services."""
     defaults = pipeline.RagOptions().resolved().model_dump(mode="json")
     fields = pipeline.RagOptions.model_fields
     reranker_status, qdrant_status = await asyncio.gather(rerank.status(), vectorstores.get("qdrant").status())
@@ -141,7 +141,7 @@ async def search_config():
 
 @router.get("/vector-stores")
 async def vector_stores():
-    """Her deponun kayıt sayısı, indeks parametreleri ve eşitleme durumu."""
+    """Each store's record count, index parameters and sync status."""
     pg, qd = await asyncio.gather(vectorstores.get("pgvector").status(), vectorstores.get("qdrant").status())
     qd["sync"] = sync.snapshot()
     if qd["available"]:
@@ -162,11 +162,11 @@ async def _reconcile(rebuild: bool) -> dict:
 
 @router.post("/vector-stores/qdrant/sync")
 async def qdrant_sync():
-    """Qdrant'ı şimdi eşitler (eksikleri yazar, fazlaları siler). Normalde gerekmez; kendiliğinden yapılır."""
+    """Syncs Qdrant now (writes what is missing, deletes what is extra). Normally not needed; it happens on its own."""
     return await _reconcile(rebuild=False)
 
 
 @router.post("/vector-stores/qdrant/rebuild")
 async def qdrant_rebuild():
-    """Qdrant koleksiyonunu siler ve PostgreSQL'deki tüm parçalardan baştan kurar."""
+    """Drops the Qdrant collection and rebuilds it from all the chunks in PostgreSQL."""
     return await _reconcile(rebuild=True)

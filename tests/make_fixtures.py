@@ -1,4 +1,4 @@
-"""Smoke testi için örnek belgeleri üretir (backend imajının içinde çalışır).
+"""Generates the sample documents for the smoke test (runs inside the backend image).
 
     docker compose run --rm --no-deps -v ./tests:/tests backend python /tests/make_fixtures.py
 """
@@ -11,7 +11,7 @@ from docx import Document
 OUT = Path(__file__).parent / "fixtures"
 OUT.mkdir(exist_ok=True)
 
-# ------------------------------------------------------------------ 1) Markdown (Türkçe)
+# ------------------------------------------------------------------ 1) Markdown (Turkish)
 MD = """# Yıllık İzin Politikası
 
 Bu belge, Çınar Yazılım A.Ş. çalışanlarının yıllık ücretli izin haklarını ve izin kullanım
@@ -52,7 +52,7 @@ günün ücreti şirket tarafından karşılanır.
 """
 (OUT / "izin-politikasi.md").write_text(MD, encoding="utf-8")
 
-# ------------------------------------------------------------------ 2) DOCX (Türkçe, tablolu)
+# ------------------------------------------------------------------ 2) DOCX (Turkish, with a table)
 doc = Document()
 doc.add_heading("Ürün İade Prosedürü", level=1)
 for paragraph in [
@@ -78,7 +78,7 @@ for group, days in [("Elektronik", "15 gün"), ("Giyim", "30 gün"), ("Mobilya",
     cells[1].text = days
 doc.save(OUT / "iade-proseduru.docx")
 
-# ------------------------------------------------------------------ PDF yardımcıları
+# ------------------------------------------------------------------ PDF helpers
 CSS = "body { font-family: sans-serif; font-size: 12pt; line-height: 1.4; } h1 { font-size: 18pt; }"
 A4 = pymupdf.paper_rect("a4")
 BOX = A4 + (56, 56, -56, -56)
@@ -94,7 +94,7 @@ def html_pdf(pages: list[str]) -> pymupdf.Document:
     return pdf
 
 
-# ------------------------------------------------------------------ 3) Metin tabanlı PDF (İngilizce, 2 sayfa)
+# ------------------------------------------------------------------ 3) Text-based PDF (English, 2 pages)
 PDF_PAGES = [
     """<h1>Server Maintenance Handbook</h1>
 <p>This handbook describes the routine maintenance of the Northwind production cluster.
@@ -121,7 +121,7 @@ severity-one ticket.</p>""",
 text_pdf = html_pdf(PDF_PAGES)
 text_pdf.save(OUT / "server-maintenance.pdf")
 
-# ------------------------------------------------------------------ 4) Taranmış PDF (yalnızca görsel, Türkçe)
+# ------------------------------------------------------------------ 4) Scanned PDF (image only, Turkish)
 SCAN_PAGES = [
     """<h1>Kargo ve Teslimat Koşulları</h1>
 <p>Siparişler, ödeme onayından sonra en geç iki iş günü içinde kargoya verilir. İstanbul içi
@@ -139,10 +139,10 @@ for src_page in scan_src:
     page.insert_image(A4, stream=pix.tobytes("png"))
 scan.save(OUT / "kargo-taranmis.pdf")
 
-# ------------------------------------------------------------------ 5) Desteklenmeyen uzantı
+# ------------------------------------------------------------------ 5) Unsupported extension
 (OUT / "desteklenmeyen.xyz").write_text("bu dosya yüklenememeli", encoding="utf-8")
 
-# ------------------------------------------------------------------ özet
+# ------------------------------------------------------------------ summary
 for name in ["server-maintenance.pdf", "kargo-taranmis.pdf"]:
     with pymupdf.open(OUT / name) as pdf:
         chars = [len(p.get_text("text").strip()) for p in pdf]

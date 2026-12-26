@@ -1,4 +1,4 @@
-"""RAG hattı: seçenekler, aşama sırası, olay akışı ve iz. Ollama ve veritabanı sahte fonksiyonlarla değiştirilir."""
+"""RAG pipeline: options, stage order, event stream and trace. Ollama and the database are replaced with fakes."""
 
 import asyncio
 from uuid import UUID, uuid4
@@ -29,7 +29,7 @@ HIT = {
 
 @pytest.fixture
 def fakes(monkeypatch):
-    """Ollama ve aramayı sahteleriyle değiştirir; yapılan çağrıları kaydeder."""
+    """Replaces Ollama and search with fakes; records the calls made."""
     calls = {"embed": [], "search": [], "chat": [], "stream": [], "rerank": []}
 
     async def embed(texts):
@@ -37,8 +37,8 @@ def fakes(monkeypatch):
         return [[0.1, 0.2] for _ in texts]
 
     async def search(queries, **kwargs):
-        # Hat sorguları liste olarak verir; ilk sorgu kullanıcının sorusudur. Dalga 1'de eklenen
-        # seçenekler (ağırlıklar, depo...) ayrı tutulur ki eski beklentiler okunaklı kalsın.
+        # The pipeline passes queries as a list; the first query is the user's question. Options added in
+        # wave 1 (weights, store...) are kept separate so that the old expectations stay readable.
         calls["search"].append(
             {
                 "query": queries[0].text,
@@ -84,7 +84,7 @@ def test_options_defaults_keep_old_behaviour():
     assert options.candidates == 30
     assert options.temperature == 0.2
     assert options.document_ids is None
-    # rerank verilmezse RERANK ayarına düşer (varsayılan kapalı).
+    # If rerank is not given it falls back to the RERANK setting (off by default).
     assert options.rerank is None
     assert options.resolved().rerank is settings.rerank
     assert options.query_expansion == "none"
@@ -124,7 +124,7 @@ def test_options_are_json_serializable_for_trace():
         "document_ids": [str(DOC)],
         "rerank": settings.rerank,
         "query_expansion": "none",
-        # Dalga 1'de eklenen arama seçenekleri.
+        # Search options added in wave 1.
         "vector_weight": retrieval.VECTOR_WEIGHT,
         "keyword_weight": retrieval.KEYWORD_WEIGHT,
         "rrf_k": retrieval.RRF_K,
@@ -139,7 +139,7 @@ def test_options_are_json_serializable_for_trace():
     assert ctx.trace.model == settings.llm_model
 
 
-# ---------------------------------------------------------------- aşamalar
+# ---------------------------------------------------------------- stages
 
 
 def test_default_stage_order():
@@ -173,7 +173,7 @@ def test_answer_event_sequence_and_trace(fakes):
     ]
     assert ctx.answer == "14 gün [1]."
 
-    # Geçmiş yokken sorgu yeniden yazılmaz.
+    # With no history the query is not rewritten.
     assert fakes["chat"] == []
     assert fakes["embed"] == [["İade kaç gün?"]]
     assert fakes["search"] == [
@@ -220,7 +220,7 @@ def test_follow_up_question_is_rewritten_with_history(fakes):
     assert fakes["embed"] == [["iade süresi kaç gün"]]
     assert ctx.trace.rewritten_query == "iade süresi kaç gün"
     assert "rewrite_ms" in ctx.trace.timings
-    # Modele özgün soru gider, yeniden yazılmış sorgu yalnızca aramada kullanılır.
+    # The original question goes to the model; the rewritten query is used only in search.
     final = fakes["stream"][0]["messages"]
     assert "Soru: peki o ne kadar sürer?" in final[-1]["content"]
     assert [m["role"] for m in final] == ["system", "user", "assistant", "user"]
@@ -296,7 +296,7 @@ def test_llm_error_mid_stream_keeps_partial_answer(fakes, monkeypatch):
 
 
 def test_extra_stage_can_be_inserted(fakes, monkeypatch):
-    """Sonraki dalgaların yapacağı şey: listeye aşama eklemek (burada sahte bir reranker)."""
+    """What later waves will do: add a stage to the list (here a fake reranker)."""
 
     async def rerank(ctx):
         if not ctx.options.rerank:
@@ -314,5 +314,5 @@ def test_extra_stage_can_be_inserted(fakes, monkeypatch):
     on = asyncio.run(pipeline.search("soru", RagOptions(rerank=True)))
     assert "rerank_ms" in on.trace.timings
     assert on.trace.extra == {"rerank": {"model": "sahte"}}
-    # Aşamanın parçaya eklediği sayısal alan ize de yazılır.
+    # The numeric field the stage adds to the chunk is also written to the trace.
     assert on.trace.hits[0]["rerank_score"] == 0.93

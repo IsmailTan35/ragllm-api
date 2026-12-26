@@ -1,4 +1,4 @@
-"""LLM istemleri ve mesaj listesini kuran saf fonksiyonlar (veritabanı ve ağ erişimi yok)."""
+"""LLM prompts and the pure functions that build the message list (no database or network access)."""
 
 SYSTEM_PROMPT = """Sen, kullanıcının yüklediği belgelere dayanarak soruları yanıtlayan bir asistansın.
 
@@ -9,12 +9,12 @@ Kurallar:
 - Kullanıcı hangi dilde sorduysa o dilde cevap ver.
 - Kısa ve net ol."""
 
-# Şablonların ortak kuralları; son satır (biçim kuralı) şablona göre değişir.
+# Rules shared by the templates; the last line (the format rule) differs per template.
 _BASE_RULES = SYSTEM_PROMPT.rsplit("\n", 1)[0]
 
-# Sistem istemi şablonları. `default` bugünkü istemdir; diğerleri yalnızca son kuralı değiştirir.
-# `reminder` (varsa) soruya bitişik yinelenir: küçük model, sistem istemindeki biçim kuralını
-# bağlamdan sonra unutabiliyor.
+# System prompt templates. `default` is the current prompt; the others change only the last rule.
+# `reminder` (if present) is repeated right next to the question: a small model can forget the format
+# rule in the system prompt once it has read the context.
 TEMPLATES: dict[str, dict[str, str]] = {
     "default": {
         "title": "Varsayılan",
@@ -46,8 +46,8 @@ TEMPLATES: dict[str, dict[str, str]] = {
     "quotes": {
         "title": "Yalnızca alıntı",
         "description": "Yorum katmadan, bağlamdan birebir kopyalanmış cümlelerle cevaplar (alıntı satırları).",
-        # Ortak kurallar yerine ayrı bir istem: "kısa ve net cevapla" kuralı küçük modeli yeniden
-        # yazmaya itiyor; "alıntı çıkarıcı" rolü birebir kopyalamayı sağlıyor.
+        # A separate prompt instead of the shared rules: the "answer briefly and clearly" rule pushes a small
+        # model to rephrase; the "quote extractor" role makes it copy verbatim.
         "prompt": """Sen bir alıntı çıkarıcısın. Kullanıcının sorusunu cevaplayan cümleleri "Bağlam" bölümünden \
 bul ve hiçbir kelimesini değiştirmeden kopyala.
 
@@ -81,21 +81,21 @@ koru. Her satıra yalnızca bir soru yaz; numara, madde işareti ya da açıklam
 
 NO_CONTEXT = "(Belgelerde bu soruyla ilgili hiçbir parça bulunamadı.)"
 
-# LLM çağrılmadan verilen "bulunamadı" cevabı (bkz. generation.GenerationOptions.no_answer_mode).
+# The "not found" answer given without calling the LLM (see generation.GenerationOptions.no_answer_mode).
 NO_ANSWER_TR = "Bu bilgi yüklenen belgelerde bulunmuyor."
 NO_ANSWER_EN = "This information is not available in the uploaded documents."
 
 LANGUAGE_REMINDER = "(Cevabı sorunun yazıldığı dilde ver. Answer in the same language as the question.)"
-# Küçük model doğru parçayı bulduğu halde sayıları yanlış aktarabiliyor; hatırlatma soruya bitişik durur.
+# A small model can misreport numbers even when it found the right chunk; the reminder sits next to the question.
 FIDELITY_REMINDER = "(Sayıları, birimleri ve kodları bağlamda yazdığı gibi aynen aktar.)"
-# Soru İngilizce görünüyorsa hatırlatmalar yalnızca İngilizce yazılır: soruya bitişik Türkçe metin,
-# küçük modelin İngilizce soruya Türkçe cevap vermesine yol açıyordu.
+# If the question looks English, the reminders are written in English only: Turkish text next to the
+# question made the small model answer an English question in Turkish.
 FIDELITY_REMINDER_EN = "(Copy numbers, units and codes exactly as written in the context.)"
 LANGUAGE_REMINDER_EN = "(Answer in English.)"
 
-# Yeniden yazma isteminde her geçmiş mesajdan alınan en fazla karakter.
+# Maximum characters taken from each history message in the rewrite prompt.
 TRANSCRIPT_CHARS = 500
-# Yeniden yazılmış sorgu bundan uzunsa model saçmalamış sayılır ve özgün soru kullanılır.
+# If the rewritten query is longer than this, the model is assumed to have rambled and the original is used.
 MAX_REWRITTEN_CHARS = 500
 MAX_TITLE_CHARS = 60
 
@@ -107,7 +107,7 @@ _TURKISH_CHARS = frozenset("çğıöşüÇĞİÖŞÜ")
 
 
 def looks_english(text: str) -> bool:
-    """Kaba dil tahmini: Türkçe harf yoksa ve yaygın İngilizce kelimeler geçiyorsa İngilizce say."""
+    """Rough language guess: treat as English if there are no Turkish letters and common English words occur."""
     if any(ch in _TURKISH_CHARS for ch in text):
         return False
     words = [w.strip(".,;:!?\"'()").lower() for w in text.split()]
@@ -119,14 +119,14 @@ def no_answer_text(question: str) -> str:
 
 
 def system_prompt(template: str = "default", custom: str | None = None) -> str:
-    """Seçilen şablonun sistem istemi. `custom` şablonunda kullanıcının metni; boşsa varsayılan."""
+    """System prompt of the selected template. For the `custom` template the user's text; the default if empty."""
     if template == CUSTOM_TEMPLATE:
         return custom.strip() if custom and custom.strip() else SYSTEM_PROMPT
     return TEMPLATES.get(template, TEMPLATES["default"])["prompt"]
 
 
 def style_reminder(template: str = "default") -> str | None:
-    """Şablonun soruya bitişik yinelenen biçim hatırlatması (yoksa None)."""
+    """The template's format reminder repeated next to the question (None if it has none)."""
     return TEMPLATES.get(template, {}).get("reminder")
 
 
@@ -144,13 +144,13 @@ def build_rewrite_messages(history: list[dict], question: str) -> list[dict]:
 
 
 def clean_rewritten(rewritten: str, question: str) -> str:
-    """Modelin çıktısını temizler; boş ya da aşırı uzunsa özgün soruya döner."""
+    """Cleans the model output; falls back to the original question if it is empty or too long."""
     rewritten = rewritten.strip().strip('"').strip()
     return rewritten if 0 < len(rewritten) <= MAX_REWRITTEN_CHARS else question
 
 
 def build_summary_messages(previous_summary: str | None, messages: list[dict]) -> list[dict]:
-    """Eski mesajları (ve varsa önceki özeti) tek bir özete indirme istemi."""
+    """Prompt that reduces the old messages (and the previous summary, if any) to a single summary."""
     parts = []
     if previous_summary:
         parts.append(f"Önceki özet:\n{previous_summary}")
@@ -169,7 +169,7 @@ def build_title_messages(question: str) -> list[dict]:
 
 
 def clean_title(raw: str, fallback: str) -> str:
-    """Modelin başlık çıktısını tek satıra indirir; boş ya da aşırı uzunsa `fallback` döner."""
+    """Reduces the model's title output to one line; returns `fallback` if it is empty or too long."""
     lines = [line.strip() for line in raw.strip().splitlines() if line.strip()]
     title = lines[0] if lines else ""
     title = title.strip("\"'“”«»*#` ").rstrip(".").strip()
@@ -188,7 +188,7 @@ def build_followup_messages(question: str, answer: str, hits: list[dict], count:
 
 
 def parse_followups(raw: str, count: int) -> list[str]:
-    """Satır satır soruları ayıklar: numara ve madde işaretleri atılır, kopyalar ve boşlar elenir."""
+    """Extracts the questions line by line: drops numbers and bullets, removes duplicates and empty lines."""
     out: list[str] = []
     for line in raw.splitlines():
         text = line.strip().lstrip("-*•0123456789.) ").strip().strip('"').strip()
@@ -201,7 +201,7 @@ def parse_followups(raw: str, count: int) -> list[str]:
 
 
 def build_context(hits: list[dict]) -> str:
-    """Parçaları `[n] (dosya, sayfa X)` başlıklarıyla numaralandırır; n, kaynak listesindeki numaradır."""
+    """Numbers the chunks with `[n] (file, sayfa X)` headers; n is the number in the source list."""
     if not hits:
         return NO_CONTEXT
     blocks = []
@@ -222,16 +222,16 @@ def build_messages(
     fidelity_reminder: bool = False,
     style_reminder: str | None = None,
 ) -> list[dict]:
-    """Modele giden mesaj listesi: sistem istemi, (varsa) eski mesajların özeti, geçmiş, bağlamlı soru."""
+    """Message list sent to the model: system prompt, summary of old messages (if any), history, question + context."""
     content = system or SYSTEM_PROMPT
     if summary:
         content += f"\n\nKonuşmanın önceki bölümünün özeti (kaynak değildir, yalnızca bağlam içindir):\n{summary}"
     messages = [{"role": "system", "content": content}]
     messages += [{"role": m["role"], "content": m["content"]} for m in history]
-    # Dil hatırlatması soruya bitişik durur: sistem istemi ve bağlam Türkçe olunca küçük model
-    # İngilizce soruya da Türkçe cevap veriyordu.
+    # The language reminder sits next to the question: with a Turkish system prompt and context, the small
+    # model answered English questions in Turkish too.
     user = f"Bağlam:\n{build_context(hits)}\n\nSoru: {question}"
-    # Dil hatırlatması en sonda durur: Türkçe yazılmış diğer hatırlatmalar cevabın dilini etkilemesin.
+    # The language reminder comes last, so the other reminders written in Turkish do not affect the answer language.
     english = looks_english(question)
     reminders = [FIDELITY_REMINDER_EN if english else FIDELITY_REMINDER] if fidelity_reminder else []
     if style_reminder:

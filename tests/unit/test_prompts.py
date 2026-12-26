@@ -1,4 +1,4 @@
-"""İstem ve mesaj listesi kurucuları."""
+"""Prompt and message list builders."""
 
 from app.rag import prompts
 
@@ -27,7 +27,7 @@ def test_messages_order_system_history_then_question_with_context():
     messages = prompts.build_messages(history, "İade kaç gün?", HITS)
     assert [m["role"] for m in messages] == ["system", "user", "assistant", "user"]
     assert messages[0]["content"] == prompts.SYSTEM_PROMPT
-    # Geçmişten yalnızca role ve content taşınır.
+    # Only role and content are carried over from the history.
     assert messages[1] == {"role": "user", "content": "ilk soru"}
     last = messages[-1]["content"]
     assert last.startswith("Bağlam:\n[1] (iade.md)")
@@ -46,7 +46,7 @@ def test_rewrite_messages_label_roles_and_truncate_long_messages():
 
 def test_clean_rewritten():
     assert prompts.clean_rewritten('  "iade süresi kaç gün"\n', "o?") == "iade süresi kaç gün"
-    # Boş ya da aşırı uzun çıktı: özgün soru kullanılır.
+    # Empty or overly long output: the original question is used.
     assert prompts.clean_rewritten('  ""  ', "o?") == "o?"
     assert prompts.clean_rewritten("x" * 501, "o?") == "o?"
     assert prompts.clean_rewritten("x" * 500, "o?") == "x" * 500

@@ -1,4 +1,4 @@
-"""Ayar katmanlarının birleştirilmesi ve ayar şeması (veritabanı gerektirmez)."""
+"""Merging of the settings layers and the settings schema (needs no database)."""
 
 from uuid import uuid4
 
@@ -14,9 +14,9 @@ def test_later_layers_override_earlier_ones():
     merged = store.merge_layers(
         RagOptions,
         {"top_k": 6, "model": "env-model"},  # .env
-        {"top_k": 8, "mode": "vector"},  # veritabanı ayarı
-        {"temperature": 0.7},  # sohbetin kalıcı seçeneği
-        {"top_k": 3},  # istek
+        {"top_k": 8, "mode": "vector"},  # database setting
+        {"temperature": 0.7},  # the conversation's persistent option
+        {"top_k": 3},  # request
     )
     assert (merged.top_k, merged.mode, merged.temperature, merged.model) == (3, "vector", 0.7, "env-model")
 
@@ -26,7 +26,7 @@ def test_request_layer_contains_only_explicit_fields():
     assert store.explicit(request) == {"mode": "keyword"}
     assert store.explicit(None) == {}
     merged = store.merge_layers(RagOptions, {"temperature": 0.9, "top_k": 4}, store.explicit(request))
-    # İstekte verilmeyen temperature, modelin varsayılanına (0.2) dönmez; ayardaki değer kalır.
+    # A temperature not given in the request does not fall back to the model default (0.2); the stored setting stays.
     assert (merged.mode, merged.temperature, merged.top_k) == ("keyword", 0.9, 4)
 
 
@@ -77,7 +77,7 @@ def test_schema_field_shape():
     top_k = sections["rag"]["top_k"]
     assert top_k["type"] == "integer" and top_k["nullable"] is True
     assert (top_k["minimum"], top_k["maximum"]) == (1, 50)
-    # Boş bırakılan alanın varsayılanı .env değeridir.
+    # The default of a field left empty is the .env value.
     assert top_k["default"] == store.env_defaults("rag")["top_k"]
     assert sections["rag"]["model"]["widget"] == "model"
     assert sections["rag"]["document_ids"]["type"] == "array"

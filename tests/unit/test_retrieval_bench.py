@@ -1,4 +1,4 @@
-"""Karşılaştırma betiğinin (`scripts/bench_retrieval.py`) saf kısımları: yapılandırma, özet, tablo."""
+"""Pure parts of the benchmark script (`scripts/bench_retrieval.py`): configuration, summary, table."""
 
 import pytest
 
@@ -11,7 +11,7 @@ def test_parse_config():
         "bm25",
         {"keyword_ranker": "bm25", "keyword_weight": 0.3, "rrf_k": 10, "rerank": True},
     )
-    # Ad verilmezse belirtimin kendisi ad olur.
+    # If no name is given, the spec itself becomes the name.
     assert bench.parse_config("mode=vector") == ("mode=vector", {"mode": "vector"})
     assert bench.parse_config("ef:ef_search=null") == ("ef", {"ef_search": None})
     with pytest.raises(ValueError, match="anahtar=değer"):
@@ -54,7 +54,7 @@ def test_summarize():
     summary = bench.summarize([1, 2, None, 4, 7])
     assert summary == {
         "questions": 5, "hit@1": 1, "hit@3": 2, "hit@6": 3,
-        # 7. sıra K=6'nın dışındadır: MRR'ye katılmaz.
+        # Rank 7 is outside K=6: it does not contribute to MRR.
         "mrr": round((1 + 0.5 + 0.25) / 5, 4),
     }
     assert bench.summarize([]) == {"questions": 0, "hit@1": 0, "hit@3": 0, "hit@6": 0, "mrr": 0.0}

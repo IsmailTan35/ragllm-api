@@ -1,4 +1,4 @@
-"""Belge kayıt yardımcıları: içerik özeti (kopya tespiti), etiket/ad temizleme, ayar çözümleme, uç nokta listesi."""
+"""Document record helpers: content hash (duplicate detection), tag/name cleanup, settings resolution, endpoint list."""
 
 import hashlib
 
@@ -14,12 +14,12 @@ from app.routers import documents
 
 def test_sha256_file_matches_hashlib_and_detects_changes(tmp_path):
     first, copy, other = tmp_path / "a.bin", tmp_path / "kopya.pdf", tmp_path / "b.bin"
-    payload = bytes(range(256)) * 5000  # 1 MB'lik okuma bloğundan büyük
+    payload = bytes(range(256)) * 5000  # larger than the 1 MB read block
     first.write_bytes(payload)
     copy.write_bytes(payload)
     other.write_bytes(payload + b"\x00")
     assert store.sha256_file(first) == hashlib.sha256(payload).hexdigest()
-    # Özet yalnızca içeriğe bakar: ad ve uzantı farklı olsa da aynı içerik aynı özeti verir.
+    # The hash looks only at the content: the same content gives the same hash even if name and extension differ.
     assert store.sha256_file(first) == store.sha256_file(copy)
     assert store.sha256_file(first) != store.sha256_file(other)
 
@@ -49,7 +49,7 @@ def test_settings_from_stored_falls_back_to_defaults():
     assert service.settings_from({"strategy": "yok"}) == default
     stored = {"strategy": "markdown", "size": 800, "overlap": 100, "contextual": True, "semantic_threshold": None}
     assert service.settings_from(stored) == ChunkSettings("markdown", 800, 100, True, None)
-    # Bilinmeyen anahtarlar yok sayılır (ileride eklenen alanlar eski kodu bozmasın).
+    # Unknown keys are ignored (so that fields added later don't break old code).
     assert service.settings_from(stored | {"yeni_alan": 1}).strategy == "markdown"
 
 
@@ -57,10 +57,10 @@ def test_chunk_settings_from_request_body():
     body = documents.ChunkingBody
     default = service.default_settings()
     assert documents._chunk_settings(body()) == default
-    # Yalnızca boyut verilirse örtüşme ona uydurulur.
+    # If only the size is given, the overlap is adjusted to it.
     assert documents._chunk_settings(body(chunk_size=400)).overlap == 100
     assert documents._chunk_settings(body(chunk_size=400, chunk_overlap=0)).overlap == 0
-    # Yeniden indeksleme: verilmeyen alanlar belgenin mevcut ayarından gelir.
+    # Reindexing: fields not given come from the document's current setting.
     current = ChunkSettings("sentence", 800, 150, True, None)
     expected = ChunkSettings("markdown", 800, 150, True, None)
     assert documents._chunk_settings(body(strategy="markdown"), current) == expected
@@ -95,7 +95,7 @@ def test_url_filename_from_title_or_address():
 
 def test_default_collection_id_matches_migration():
     sql = (main.migrate.MIGRATIONS_DIR / "0020_ingestion.sql").read_text(encoding="utf-8")
-    assert sql.count(str(DEFAULT_COLLECTION_ID)) == 2  # koleksiyon satırı ve sütun varsayılanı
+    assert sql.count(str(DEFAULT_COLLECTION_ID)) == 2  # collection row and column default
 
 
 def test_ingestion_endpoints_are_registered():

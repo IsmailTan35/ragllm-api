@@ -1,8 +1,8 @@
-# Ruff + birim testleri. Host'ta Python gerekmez; backend imajinin icinde calisir:
+# Ruff + unit tests. No Python needed on the host; runs inside the backend image:
 #     powershell -ExecutionPolicy Bypass -File tests\unit.ps1
-# Veritabani, Ollama ve GPU gerekmez (--no-deps). Once imaj derlenmis olmali:
+# No database, Ollama or GPU needed (--no-deps). The image must be built first:
 #     docker compose build backend
-# Not: bu dosya PowerShell 5.1 uyumlulugu icin bilerek ASCII tutuldu.
+# Note: this file is intentionally kept ASCII for PowerShell 5.1 compatibility.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path

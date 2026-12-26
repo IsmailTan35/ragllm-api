@@ -20,7 +20,7 @@ jobs:
         run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Ruff
         run: ruff check .
-      # Birim testleri veritabanı, Ollama ya da GPU gerektirmez. Tesseract kurulu olmadığı için
-      # OCR testleri kendiliğinden atlanır.
+      # The unit tests need no database, Ollama or GPU. Because Tesseract is not installed,
+      # the OCR tests are skipped automatically.
       - name: Birim testleri
         run: pytest tests/unit

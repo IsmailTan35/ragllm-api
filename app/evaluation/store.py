@@ -1,4 +1,4 @@
-"""Değerlendirme tablolarına erişim (bkz. app/migrations/0030_evaluation.sql)."""
+"""Access to the evaluation tables (see app/migrations/0030_evaluation.sql)."""
 
 import json
 from typing import Any
@@ -6,7 +6,7 @@ from uuid import UUID
 
 from .. import db
 
-# Bu süreden uzun süredir yaşam işareti vermeyen "running"/"queued" çalıştırma ölü sayılır.
+# A "running"/"queued" run with no heartbeat for longer than this is considered dead.
 STALE_MINUTES = 30
 ACTIVE = ("queued", "running")
 FINISHED = ("completed", "failed", "cancelled", "skipped")
@@ -16,7 +16,7 @@ def to_json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
-# ---------------------------------------------------------------- veri kümeleri
+# ---------------------------------------------------------------- datasets
 
 _DATASET_SELECT = """
 SELECT d.id, d.name, d.description, d.created_at, d.updated_at,
@@ -58,9 +58,9 @@ async def get_questions(dataset_id: UUID) -> list[dict]:
 
 
 async def save_dataset(name: str, description: str | None, cases: list[dict], replace: bool = False) -> UUID | None:
-    """Veri kümesini ve sorularını tek transaction'da yazar.
+    """Writes the dataset and its questions in a single transaction.
 
-    Ad zaten varsa: `replace` ise soruları değiştirilir (çalıştırmalar kalır), değilse None döner.
+    If the name already exists: with `replace` its questions are replaced (runs stay), otherwise None is returned.
     """
     async with db.pool.connection() as conn:
         async with conn.transaction():
@@ -110,7 +110,7 @@ async def delete_dataset(dataset_id: UUID) -> bool:
     return await db.execute("DELETE FROM eval_datasets WHERE id = %s", (dataset_id,)) > 0
 
 
-# ---------------------------------------------------------------- çalıştırmalar
+# ---------------------------------------------------------------- runs
 
 _RUN_COLUMNS = (
     "id, created_at, started_at, finished_at, name, dataset_id, dataset_name, experiment_id, "
@@ -191,7 +191,7 @@ async def experiment_runs(experiment_id: UUID) -> list[dict]:
 
 
 async def start_run(run_id: UUID, total: int, worker: str) -> bool:
-    """Çalıştırmayı `running` yapar. Bu arada iptal edilmiş ya da silinmişse False döner."""
+    """Sets the run to `running`. Returns False if it was cancelled or deleted in the meantime."""
     updated = await db.execute(
         "UPDATE eval_runs SET status = 'running', started_at = coalesce(started_at, now()), "
         "progress_total = %s, worker = %s, heartbeat_at = now() "
@@ -202,7 +202,7 @@ async def start_run(run_id: UUID, total: int, worker: str) -> bool:
 
 
 async def add_result(run_id: UUID, result: dict) -> None:
-    """Bir sorunun sonucunu yazar ve ilerlemeyi günceller (aynı soru yeniden yazılırsa üzerine yazar)."""
+    """Writes the result of one question and updates the progress (overwrites if the same question is rewritten)."""
     async with db.pool.connection() as conn:
         async with conn.transaction():
             await conn.execute(
@@ -238,7 +238,7 @@ async def add_result(run_id: UUID, result: dict) -> None:
                 "progress_done = (SELECT count(*) FROM eval_results WHERE run_id = %s) WHERE id = %s",
                 (run_id, run_id),
             )
-            # Aynı sürecin kuyruğunda bekleyenler de canlı sayılsın (uzun bir çalıştırmanın arkasındalar).
+            # Runs waiting in the same process's queue count as alive too (they are behind a long run).
             await conn.execute(
                 "UPDATE eval_runs SET heartbeat_at = now() WHERE status = 'queued' "
                 "AND worker = (SELECT worker FROM eval_runs WHERE id = %s)",
@@ -259,7 +259,7 @@ async def finish_run(
 
 
 async def request_cancel(run_id: UUID) -> dict | None:
-    """İptal ister. Kuyrukta bekleyen çalıştırma hemen `cancelled` olur; çalışan, ilk fırsatta durur."""
+    """Requests cancellation. A queued run becomes `cancelled` at once; a running one stops at the first chance."""
     return await db.fetch_one(
         "UPDATE eval_runs SET cancel_requested = true, "
         "status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END, "
@@ -287,7 +287,7 @@ async def get_results(run_id: UUID) -> list[dict]:
 
 
 async def fail_stale_runs() -> int:
-    """Süreci ölmüş (yaşam işareti eskimiş) çalıştırmaları `failed` yapar."""
+    """Sets runs whose process has died (stale heartbeat) to `failed`."""
     return await db.execute(
         "UPDATE eval_runs SET status = 'failed', finished_at = now(), "
         "error = 'Çalıştıran süreç yanıt vermiyor (yeniden başlatılmış ya da kapanmış olabilir).' "
@@ -297,7 +297,7 @@ async def fail_stale_runs() -> int:
 
 
 async def unfinished_runs(worker: str) -> list[dict]:
-    """Bu sürecin önceki ömründen kalan çalıştırmalar (yeniden başlatma sonrası sürdürmek için)."""
+    """Runs left over from this process's previous lifetime (to resume after a restart)."""
     return await db.fetch_all(
         f"SELECT {_RUN_COLUMNS} FROM eval_runs WHERE worker = %s AND status IN ('queued', 'running') "
         "ORDER BY (status = 'running') DESC, created_at, experiment_position",
@@ -305,7 +305,7 @@ async def unfinished_runs(worker: str) -> list[dict]:
     )
 
 
-# ---------------------------------------------------------------- deneyler
+# ---------------------------------------------------------------- experiments
 
 
 async def create_experiment(name: str, dataset_id: UUID, dataset_name: str, config: dict) -> dict:

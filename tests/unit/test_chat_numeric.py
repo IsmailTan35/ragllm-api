@@ -1,4 +1,4 @@
-"""Sayısal sadakat denetimi: cevaptaki sayılar ve kodlar getirilen parçalarda geçiyor mu?"""
+"""Numeric fidelity check: do the numbers and codes in the answer appear in the retrieved chunks?"""
 
 from app.rag import generation
 
@@ -36,7 +36,7 @@ def test_unknown_code_is_reported_and_known_code_matches_case_insensitively():
 
 
 def test_code_must_match_as_a_whole_word():
-    # "XR-204", "XR-2040" içinde geçiyor diye kabul edilmez.
+    # "XR-204" is not accepted just because it appears inside "XR-2040".
     assert values("XR-204 modeli.", "XR-2040 modeli.") == ["XR-204"]
 
 

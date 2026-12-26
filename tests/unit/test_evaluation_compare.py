@@ -1,4 +1,4 @@
-"""Karşılaştırma mantığı, deney matrisi planı, veri kümesi ayrıştırma, rapor ve betik bayrakları."""
+"""Comparison logic, experiment matrix plan, dataset parsing, report and script flags."""
 
 import json
 
@@ -7,7 +7,7 @@ import pytest
 from app.evaluation import compare, dataset, matrix, report
 from scripts import eval as eval_script
 
-# ---------------------------------------------------------------- karşılaştırma
+# ---------------------------------------------------------------- comparison
 
 
 def result(position: int, rank: int | None, correct: bool | None = None, measured: bool = True) -> dict:
@@ -69,7 +69,7 @@ def test_metric_deltas_direction():
     assert rows["retrieval.mrr"]["better"] is True
     assert rows["retrieval.hit_at_1"]["better"] is None
     assert rows["answers.accuracy"]["better"] is False
-    # Küçük olması iyi olan metrikler: azalma iyileşmedir, gecikme artışı gerilemedir.
+    # Metrics where smaller is better: a decrease is an improvement, a latency increase is a regression.
     assert rows["answers.retrieval_ok_answer_wrong"]["better"] is True
     assert rows["latency.search_ms.p50"]["better"] is False
     assert "retrieval.k" not in rows and "retrieval.count" not in rows
@@ -91,7 +91,7 @@ def test_compare_runs_reports_option_changes():
     assert "taban → aday" in markdown and "`mode`: hybrid → vector" in markdown
 
 
-# ---------------------------------------------------------------- deney matrisi
+# ---------------------------------------------------------------- experiment matrix
 
 
 def test_expand_grid_is_a_product_in_key_order():
@@ -143,7 +143,7 @@ def test_validate_options_resolves_defaults():
     assert options.top_k is not None and options.model is not None
 
 
-# ---------------------------------------------------------------- veri kümesi
+# ---------------------------------------------------------------- dataset
 
 
 def test_parse_legacy_line():
@@ -181,7 +181,7 @@ def test_parse_extended_line():
 def test_key_facts_are_extracted_from_reference_when_missing():
     [case] = dataset.parse_jsonl('{"question": "s", "expected_file": "a.md", "expected_answer": "MK-DIN35, 36 ay."}')
     assert case["key_facts"] == [["MK-DIN35"], ["36"]]
-    # Açıkça boş verilirse çıkarım yapılmaz (karar hakeme kalır).
+    # If given explicitly empty, no inference is made (the decision is left to the judge).
     [case] = dataset.parse_jsonl('{"question": "s", "expected_answer": "36 ay.", "key_facts": []}')
     assert case["key_facts"] == []
 
@@ -218,7 +218,7 @@ def test_jsonl_round_trip_keeps_legacy_fields():
     ]
     cases = dataset.parse_items(source)
     records = [dataset.to_jsonl_record(case) for case in cases]
-    # Eski betik her satırda `expected_file` bekler.
+    # The old script expects `expected_file` on every row.
     assert [r["expected_file"] for r in records] == ["a.md", "a.md", None]
     again = dataset.parse_items(records)
     for before, after in zip(cases, again, strict=True):
@@ -226,7 +226,7 @@ def test_jsonl_round_trip_keeps_legacy_fields():
     assert dataset.type_counts(cases) == {"code": 1, "untyped": 2}
 
 
-# ---------------------------------------------------------------- rapor ve betik
+# ---------------------------------------------------------------- report and script
 
 
 def test_report_formatting_helpers():

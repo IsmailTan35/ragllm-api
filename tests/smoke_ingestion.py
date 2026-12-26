@@ -1,15 +1,15 @@
-"""Belge işleme uçtan uca smoke testi. Çalışan bir API örneğine karşı koşar; yalnızca HTTP kullanır.
+"""End-to-end ingestion smoke test. Runs against a running API instance; uses HTTP only.
 
     docker exec -e API_URL=http://localhost:8000 ragllm-dev-ingestion python tests/smoke_ingestion.py
     docker compose run --rm --no-deps -T -e API_URL=http://backend:8000 -v ./tests:/tests backend python /tests/smoke_ingestion.py
 
-Hedef adres `API_URL` ortam değişkeninden okunur (varsayılan http://localhost:8012).
-Oluşturduğu her belge `smoke-ingestion` etiketini, her koleksiyon `smoke-ingestion` önekini taşır;
-baştaki ve sondaki temizlik yalnızca bunları siler. Değerlendirme belgelerine dokunmaz.
-İnternet gerektiren adımlar (URL içe aktarma) ağ yoksa ATLANDI olarak işaretlenir, testi düşürmez.
-Geliştirme örneği başka bir dosya değişikliğiyle yeniden yüklenirse yarıda kalan iş "yeniden dene" ile sürdürülür.
+The target address is read from the `API_URL` environment variable (default http://localhost:8012).
+Every document it creates carries the `smoke-ingestion` tag and every collection the `smoke-ingestion` prefix;
+the cleanup at the start and at the end deletes only those. It does not touch the evaluation documents.
+Steps that need the internet (URL import) are marked ATLANDI (skipped) when there is no network; the test does not fail.
+If the development instance reloads because of another file change, the interrupted job is resumed with "retry".
 """
-# ruff: noqa: E501 - tek dosyalık betik; uzun kontrol satırları bilerek bölünmedi (tests/smoke.py ile aynı).
+# ruff: noqa: E501 - single-file script; long check lines intentionally not wrapped (same as tests/smoke.py).
 
 import asyncio
 import os
@@ -52,7 +52,7 @@ def section(title: str) -> None:
 
 
 async def call(method: str, path: str, **kwargs) -> httpx.Response:
-    """İstek atar; örnek yeniden yüklenirken oluşan bağlantı hatalarında bekleyip yeniden dener."""
+    """Sends a request; on connection errors while the instance is reloading, waits and retries."""
     for attempt in range(60):
         try:
             return await client.request(method, path, **kwargs)
@@ -80,10 +80,10 @@ async def upload(name: str, content: bytes | None = None, **fields) -> httpx.Res
 
 
 async def settle(document_id: str, restart=None, timeout: float = 300, watch: list | None = None) -> dict:
-    """Belge `processing` durumundan çıkana kadar bekler; yol boyunca görülen (aşama, yüzde, ayrıntı) `watch`e eklenir.
+    """Waits until the document leaves `processing`; each (stage, percent, detail) seen on the way is added to `watch`.
 
-    İş sunucu yeniden yüklendiği için yarıda kaldıysa yeniden başlatır: ilk işleme için "yeniden dene",
-    yeniden indeksleme için `restart` (aynı isteği yineleyen fonksiyon).
+    If the job was interrupted because the server reloaded, restarts it: "retry" for the first processing,
+    `restart` (a function that repeats the same request) for reindexing.
     """
     start = time.monotonic()
     restarts = 0
@@ -152,7 +152,7 @@ async def cleanup() -> tuple[int, int]:
     return len(documents), removed
 
 
-# ---------------------------------------------------------------------------- bölümler
+# ---------------------------------------------------------------------------- sections
 
 
 async def test_new_types() -> None:
@@ -216,8 +216,8 @@ async def test_text_and_url() -> None:
         "http://172.16.0.1/",
         "http://[::1]/",
         "http://[::ffff:127.0.0.1]/",
-        "http://2130706433/",  # 127.0.0.1'in onluk yazımı
-        "http://postgres:5432/",  # compose ağındaki servis adı (özel IP'ye çözülür)
+        "http://2130706433/",  # decimal notation of 127.0.0.1
+        "http://postgres:5432/",  # service name on the compose network (resolves to a private IP)
         "http://ollama:11434/api/tags",
         "ftp://example.com/",
         "file:///etc/passwd",
@@ -239,7 +239,7 @@ async def test_text_and_url() -> None:
         hit, where = await found("Example Domain documentation examples", document["id"], "example")
         check("URL: aramada bulunuyor", hit, where)
 
-    # Herkese açık bir adresten özel IP'ye yönlendirme (yönlendirmeyi dış servis yapar).
+    # Redirect from a public address to a private IP (the redirect is done by an external service).
     redirectors = [
         ("https://postman-echo.com/redirect-to?url=http%3A%2F%2F169.254.169.254%2Flatest%2Fmeta-data%2F", "169.254.169.254"),
         ("https://postman-echo.com/redirect-to?url=http%3A%2F%2F10.0.0.5%2F", "10.0.0.5"),
@@ -252,7 +252,7 @@ async def test_text_and_url() -> None:
             skip(name, f"yönlendirme servisi ulaşılamıyor: {response.text[:120]}")
         else:
             check(name, response.status_code == 400, f"{response.status_code} {response.json().get('detail')}")
-    # Adı masum görünen ama özel IP'ye çözülen alan adı (nip.io her adı içindeki IP'ye çözer).
+    # A domain whose name looks innocent but resolves to a private IP (nip.io resolves every name to the IP inside it).
     response = await post("/api/documents/url", {"url": "http://127.0.0.1.nip.io:8000/api/health", "tags": [TAG]})
     if response.status_code in (502, 504):
         skip("özel IP'ye çözülen alan adı", f"DNS ulaşılamıyor: {response.text[:120]}")
@@ -333,7 +333,7 @@ async def test_chunking() -> dict:
     contextual = await chunks_of(document_id)
     ok = (
         document["chunking"]["contextual"] is True
-        and document["chunking"]["strategy"] == "markdown"  # verilmeyen alanlar mevcut ayardan gelir
+        and document["chunking"]["strategy"] == "markdown"  # fields not given come from the current setting
         and [c["content"] for c in contextual] == [c["content"] for c in chunks]
         and not ({c["id"] for c in contextual} & plain_ids)
     )
@@ -395,7 +395,7 @@ async def test_progress() -> None:
         if not mine:
             break
         await asyncio.sleep(0.05)
-    # Geliştirme örneği bu sırada yeniden yüklendiyse işler yarıda kalır: gözlem ölçütleri o durumda bağlayıcı değildir.
+    # If the dev instance reloaded in the meantime, jobs are interrupted: the observation criteria are not binding then.
     stopped = (await get("/api/documents", tag=TAG, status="failed")).json()
     interrupted = any(d["id"] in ids and INTERRUPTED in (d["error"] or "") for d in stopped)
     if interrupted:

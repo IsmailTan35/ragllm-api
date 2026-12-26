@@ -1,4 +1,4 @@
-"""Arama metrikleri: bilinen girdilerle İsabet@K, MRR, nDCG, recall, yüzdelik ve toplu özet."""
+"""Retrieval metrics: Hit@K, MRR, nDCG, recall, percentile and aggregate summary with known inputs."""
 
 import math
 
@@ -36,7 +36,7 @@ def test_retrieval_metrics_single_document():
     assert result["rank"] == 2
     assert result["rr"] == pytest.approx(0.5)
     assert (result["hit_at_1"], result["hit_at_3"], result["hit_at_k"]) == (False, True, True)
-    # Belge sıralaması a, b, c: ilgili belge 2. sırada → DCG = 1/log2(3), ideal = 1.
+    # Document ranking a, b, c: the relevant document is at rank 2 → DCG = 1/log2(3), ideal = 1.
     assert result["ndcg"] == pytest.approx(1 / math.log2(3))
     assert result["recall"] == 1.0
     assert result["all_found"] is True
@@ -56,12 +56,12 @@ def test_multi_document_recall_and_ndcg():
     found_one = metrics.retrieval_metrics(HITS, case("a.md", "z.md"), k=6)
     assert found_one["recall"] == 0.5
     assert found_one["all_found"] is False
-    # a 1. sırada; ideal iki belge için 1 + 1/log2(3).
+    # a is at rank 1; the ideal for two documents is 1 + 1/log2(3).
     assert found_one["ndcg"] == pytest.approx(1 / (1 + 1 / math.log2(3)))
 
     found_both = metrics.retrieval_metrics(HITS, case("a.md", "c.md"), k=6)
     assert found_both["recall"] == 1.0
-    # Belge sıralaması a, b, c: ilgili olanlar 1. ve 3. sırada.
+    # Document ranking a, b, c: the relevant ones are at ranks 1 and 3.
     assert found_both["ndcg"] == pytest.approx((1 + 1 / math.log2(4)) / (1 + 1 / math.log2(3)))
 
 
@@ -76,7 +76,7 @@ def test_unanswerable_question_has_no_retrieval_metrics():
 
 
 def test_evidence_is_chunk_level():
-    # Doğru belge geldi ama alıntıyı içeren parça değil: belge düzeyinde isabet, parça düzeyinde değil.
+    # The right document came but not the chunk containing the excerpt: a hit at document level, not at chunk level.
     wrong_chunk = [hit("b.md", "başka bir bölüm")]
     result = metrics.retrieval_metrics(wrong_chunk, case("b.md", evidence=["14 gün"]), k=6)
     assert result["hit_at_k"] is True
@@ -125,7 +125,7 @@ def test_aggregate_overall_and_by_type():
         _result(2, 2, "code", {"search_ms": 4.0, "embed_ms": 30}),
         _result(3, None, "paraphrase", {"search_ms": 6.0}),
         _result(4, 4, "paraphrase", {"search_ms": 8.0}),
-        # Cevapsız soru: arama metriklerine girmez.
+        # Unanswerable question: not included in the retrieval metrics.
         {"position": 5, "question": "s5", "question_type": "unanswerable", "retrieval": None, "timings": {}},
     ]
     summary = metrics.aggregate(results, k=6)
@@ -195,7 +195,7 @@ def test_aggregate_answers_and_errors():
     assert answers["false_abstention"]["count"] == 0
     assert answers["judge_score"] == pytest.approx(1 / 3, abs=1e-4)
     assert answers["grounded_numbers"]["count"] == 4
-    # Bağlam cevabı içeriyordu (2 soru), birinde cevap yanlış.
+    # The context contained the answer (2 questions); in one of them the answer is wrong.
     assert (answers["retrieval_ok"], answers["retrieval_ok_answer_wrong"]) == (2, 1)
     assert summary["errors"] == {"hallucination": 1, "retrieval_miss": 1, "ungrounded_number": 1, "wrong_fact": 1}
 

@@ -1,10 +1,10 @@
--- İkinci vektör deposunun (Qdrant) eşitlenmesi için: `chunks` değişince bildirim gönder.
--- Belge işleme kodu Qdrant'ı bilmez; backend `chunks_changed` kanalını dinler ve kimlik
--- karşılaştırarak eşitler (bkz. app/vectorstores/sync.py). Qdrant kullanılmıyorsa bu tetikleyicilerin
--- tek etkisi, kimsenin dinlemediği bir NOTIFY'dır.
+-- For syncing the second vector store (Qdrant): send a notification when `chunks` changes.
+-- The document processing code knows nothing about Qdrant; the backend listens on the `chunks_changed`
+-- channel and syncs by comparing ids (see app/vectorstores/sync.py). If Qdrant is not in use, the only
+-- effect of these triggers is a NOTIFY nobody listens to.
 
--- Yerinde güncellenen parçalar (kimlik aynı kalır, içerik ya da vektör değişir). Eklenen ve silinen
--- parçalar kimlik karşılaştırmasıyla bulunduğu için buraya yazılmaz.
+-- Chunks updated in place (the id stays the same, the content or the vector changes). Added and deleted
+-- chunks are found by comparing ids, so they are not written here.
 CREATE TABLE IF NOT EXISTS vector_sync_dirty (
     chunk_id  bigint PRIMARY KEY,
     marked_at timestamptz NOT NULL DEFAULT now()
@@ -25,8 +25,8 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
--- Satır başına değil komut başına: 1000 parçalık bir yükleme tek bildirim üretir.
--- Belge silinince ON DELETE CASCADE ile silinen parçalar için de çalışır.
+-- Per statement, not per row: a load of 1000 chunks produces a single notification.
+-- It also fires for chunks deleted through ON DELETE CASCADE when a document is deleted.
 DROP TRIGGER IF EXISTS chunks_changed_notify ON chunks;
 CREATE TRIGGER chunks_changed_notify
     AFTER INSERT OR UPDATE OR DELETE ON chunks

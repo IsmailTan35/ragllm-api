@@ -1,11 +1,12 @@
-"""Reranker aşaması: ilk adayları bir cross-encoder ile yeniden sıralar.
+"""Reranker stage: reorders the top candidates with a cross-encoder.
 
-Model ayrı bir serviste çalışır (compose'da `reranker`: Hugging Face text-embeddings-inference,
-`BAAI/bge-reranker-v2-m3`). Embedding araması soru ve parçayı ayrı ayrı vektöre çevirip karşılaştırır;
-cross-encoder ikisini birlikte okur, bu yüzden daha isabetli ama parça başına bir model çalıştırması
-kadar pahalıdır. O yüzden yalnızca aramanın getirdiği ilk `rerank_candidates` parçaya uygulanır.
+The model runs in a separate service (`reranker` in compose: Hugging Face text-embeddings-inference,
+`BAAI/bge-reranker-v2-m3`). Embedding search turns the question and the chunk into vectors separately and
+compares them; a cross-encoder reads the two together, so it is more accurate but costs one model run per
+chunk. That is why it is applied only to the first `rerank_candidates` chunks returned by the search.
 
-Servis kapalıysa ya da hata verirse arama reranker'sız devam eder; durum ize `extra["rerank"]` olarak yazılır.
+If the service is down or fails, the search continues without the reranker; the state is written to the
+trace as `extra["rerank"]`.
 """
 
 import logging
@@ -21,11 +22,11 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Yeniden sıralanacak aday sayısı (RagOptions.rerank_candidates varsayılanı).
+# Number of candidates to rerank (default of RagOptions.rerank_candidates).
 CANDIDATES = 20
-# text-embeddings-inference tek istekte en fazla 32 metin kabul eder (--max-client-batch-size).
+# text-embeddings-inference accepts at most 32 texts per request (--max-client-batch-size).
 BATCH = 32
-# Servise ulaşılamadığında her istekte bağlantı beklememek için bu kadar saniye yeniden denenmez.
+# When the service is unreachable, it is not retried for this many seconds, to avoid waiting on every request.
 RETRY_AFTER_SECONDS = 10
 
 client = httpx.AsyncClient(base_url=settings.reranker_url, timeout=httpx.Timeout(60, connect=1.5))
@@ -38,7 +39,7 @@ class RerankerError(RuntimeError):
 
 
 async def score(query: str, texts: list[str]) -> list[float]:
-    """Her metin için soruyla ilgililik puanı (0–1, sigmoid), girdi sırasıyla."""
+    """Relevance score to the question for each text (0–1, sigmoid), in input order."""
     global _down_until
     if time.monotonic() < _down_until:
         raise RerankerError("Reranker servisine ulaşılamıyor (yakın zamanda denendi)")
@@ -64,9 +65,9 @@ async def score(query: str, texts: list[str]) -> list[float]:
 
 
 def apply_scores(hits: list[dict], scores: list[float], top_k: int) -> list[dict]:
-    """Parçaları reranker puanına göre sıralar, `rerank_score` ve `rerank_rank` ekler, ilk `top_k`'yı bırakır.
+    """Sorts the chunks by reranker score, adds `rerank_score` and `rerank_rank`, keeps the first `top_k`.
 
-    Eşit puanda aramanın sırası korunur.
+    On equal scores the search order is kept.
     """
     order = sorted(range(len(hits)), key=lambda i: (-scores[i], i))
     out = []
@@ -76,7 +77,7 @@ def apply_scores(hits: list[dict], scores: list[float], top_k: int) -> list[dict
 
 
 async def status() -> dict:
-    """Reranker servisi ayakta mı, hangi modeli çalıştırıyor? Hata fırlatmaz."""
+    """Is the reranker service up, and which model is it running? Does not raise."""
     try:
         r = await client.get("/info", timeout=httpx.Timeout(3, connect=1.5))
         r.raise_for_status()
@@ -94,7 +95,7 @@ async def status() -> dict:
 
 
 async def rerank(ctx: "RagContext") -> None:
-    """Aşama: `options.rerank` açıksa `ctx.hits`'i yeniden sıralar ve `top_k`'ya indirir."""
+    """Stage: if `options.rerank` is on, reorders `ctx.hits` and cuts it down to `top_k`."""
     for hit in ctx.hits:
         hit.setdefault("rerank_score", None)
         hit.setdefault("rerank_rank", None)
@@ -109,7 +110,7 @@ async def rerank(ctx: "RagContext") -> None:
         try:
             scores = await score(ctx.query, [hit["content"] for hit in ctx.hits])
         except RerankerError as exc:
-            # Reranker isteğe bağlıdır: aramanın kendi sırasıyla devam et.
+            # The reranker is optional: continue with the search's own order.
             log.warning("Reranker atlandı: %s", exc)
             report["error"] = str(exc)
             ctx.hits = ctx.hits[:top_k]
@@ -117,5 +118,5 @@ async def rerank(ctx: "RagContext") -> None:
     before = [hit["id"] for hit in ctx.hits[:top_k]]
     ctx.hits = apply_scores(ctx.hits, scores, top_k)
     report["applied"] = True
-    # Reranker'ın ilk top_k içinde değiştirdiği sıra sayısı (etkisini izde görmek için).
+    # Number of positions the reranker changed within the first top_k (to see its effect in the trace).
     report["changed"] = sum(1 for old, hit in zip(before, ctx.hits, strict=False) if old != hit["id"])

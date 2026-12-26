@@ -24,8 +24,8 @@ services:
     ports:
       - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
     environment:
-      # llama-server istem önbelleğini ana bellekte tutar (varsayılan sınır 8 GiB). Yoğun kullanımda konteyner
-      # 10 GiB belleğe çıkıp Docker sanal makinesini bellek yetersizliğine sokuyordu; sınır burada düşürülür.
+      # llama-server keeps the prompt cache in main memory (default limit 8 GiB). Under heavy use the container
+      # grew to 10 GiB and pushed the Docker virtual machine out of memory; the limit is lowered here.
       LLAMA_ARG_CACHE_RAM: "${OLLAMA_CACHE_RAM_MB:-512}"
     volumes:
       - ollama:/root/.ollama
@@ -42,7 +42,7 @@ services:
       timeout: 5s
       retries: 20
 
-  # Modelleri bir kez indirir ve kapanır. Modeller "ollama" volume'unda kalır.
+  # Pulls the models once and exits. The models stay in the "ollama" volume.
   ollama-pull:
     image: ollama/ollama
     restart: "no"
@@ -75,12 +75,12 @@ services:
       CHUNK_OVERLAP: ${CHUNK_OVERLAP:-200}
       CORS_ORIGINS: http://localhost:${FRONTEND_PORT:-3000}
       UPLOAD_DIR: /data/uploads
-      # Arama: reranker ve Qdrant isteğe bağlıdır; kapalıysa backend onlarsız çalışır (depends_on yok).
+      # Search: the reranker and Qdrant are optional; when they are down the backend runs without them (no depends_on).
       RERANKER_URL: http://reranker:80
       RERANK: ${RERANK:-false}
       QDRANT_URL: http://qdrant:6333
       VECTOR_STORE: ${VECTOR_STORE:-pgvector}
-      # İsteğe bağlı ince ayarlar (.env içinde verilirse geçerli olur).
+      # Optional fine-tuning settings (take effect when set in .env).
       INGEST_CONCURRENCY: ${INGEST_CONCURRENCY:-2}
       URL_FETCH_TIMEOUT: ${URL_FETCH_TIMEOUT:-20}
       URL_MAX_MB: ${URL_MAX_MB:-10}
@@ -95,8 +95,8 @@ services:
     volumes:
       - uploads:/data/uploads
 
-  # Cross-encoder reranker (Hugging Face text-embeddings-inference). İlk açılışta modeli indirir (~2,3 GB).
-  # İmaj etiketi ekran kartı kuşağına göredir: 89-* RTX 40 serisi; başka kartlar için cuda-* ya da cpu-*.
+  # Cross-encoder reranker (Hugging Face text-embeddings-inference). Downloads the model on first start (~2.3 GB).
+  # The image tag depends on the GPU generation: 89-* is the RTX 40 series; for other cards use cuda-* or cpu-*.
   reranker:
     image: ${RERANKER_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:89-1.8}
     restart: unless-stopped
@@ -113,7 +113,7 @@ services:
               count: all
               capabilities: [gpu]
 
-  # İkinci vektör deposu. Doğruluk kaynağı PostgreSQL'dir; backend bu indeksi kendiliğinden eşitler.
+  # Second vector store. PostgreSQL is the source of truth; the backend syncs this index on its own.
   qdrant:
     image: qdrant/qdrant:v1.16.2
     restart: unless-stopped
@@ -123,7 +123,7 @@ services:
     volumes:
       - qdrant:/qdrant/storage
 
-  # Arayüz ayrı bir repodadır (ragllm-next-web) ve bu klasörün yanına klonlanmış olmalıdır.
+  # The UI lives in a separate repo (ragllm-next-web) and must be cloned next to this folder.
   frontend:
     build:
       context: ${FRONTEND_DIR:-../ragllm-next-web}

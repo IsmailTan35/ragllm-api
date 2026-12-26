@@ -1,4 +1,4 @@
-"""Cevap puanlama, hata etiketleri, hakem çıktısı ayrıştırma ve uyum hesabı (LLM gerektirmez)."""
+"""Answer scoring, error labels, judge output parsing and agreement calculation (needs no LLM)."""
 
 import asyncio
 
@@ -32,7 +32,7 @@ def test_correct_answer_has_no_error_tags():
 
 
 def test_right_chunk_wrong_number_is_wrong_fact():
-    # Gözlenen hata: model doğru parçayı bulup yanlış satırdaki sayıyı aktarıyor.
+    # Observed error: the model finds the right chunk and reports the number from the wrong row.
     metrics = scoring.score_answer(CASE, "Yıllık izin hakkı 22 iş günüdür [1].", HITS, RETRIEVAL_OK, None)
     assert metrics["correct"] is False
     assert metrics["facts"]["missing"] == ["16"]
@@ -119,7 +119,7 @@ def test_pure_abstention():
     assert scoring.is_pure_abstention("İade süresi 14 gündür [1].") is False
 
 
-# ---------------------------------------------------------------- hakem
+# ---------------------------------------------------------------- judge
 
 
 def test_parse_verdict_json():
@@ -150,7 +150,7 @@ def test_agreement_and_kappa():
     result = judge.agreement(pairs)
     assert result["n"] == 10
     assert result["agreement"] == 0.8
-    # Beklenen uyum: 0,6*0,8 + 0,4*0,2 = 0,56 → kappa = (0,8 - 0,56) / 0,44
+    # Expected agreement: 0.6*0.8 + 0.4*0.2 = 0.56 → kappa = (0.8 - 0.56) / 0.44
     assert result["kappa"] == pytest.approx(0.5455, abs=1e-4)
     assert result["confusion"] == {"correct": {"correct": 6}, "incorrect": {"incorrect": 2, "correct": 2}}
     assert judge.agreement([])["agreement"] is None
@@ -172,7 +172,7 @@ def test_two_step_faithfulness_uses_cited_chunks_first(monkeypatch):
     calls: list[dict] = []
     monkeypatch.setattr(judge, "judge_faithfulness", _fake_judge(["faithful"], calls))
     result = asyncio.run(judge.assess_faithfulness(CONTEXT, "Cevap ikinci parçada [2].", None))
-    # Tek çağrı: yalnızca atıf yapılan parça, özgün numarasıyla.
+    # Single call: only the cited chunk, with its original number.
     assert calls == [{"contents": ["iki"], "numbers": [2]}]
     assert result["faithfulness"]["verdict"] == "faithful"
     assert result["faithfulness"]["context"] == "cited"
@@ -183,7 +183,7 @@ def test_two_step_faithfulness_falls_back_to_full_context(monkeypatch):
     calls: list[dict] = []
     monkeypatch.setattr(judge, "judge_faithfulness", _fake_judge(["unfaithful", "faithful"], calls))
     result = asyncio.run(judge.assess_faithfulness(CONTEXT, "Cevap [2].", None))
-    # Atıf yapılan parça desteklemiyor ama bağlamın tamamı destekliyor: sadık, atıf yanlış.
+    # The cited chunk does not support it but the whole context does: faithful, citation wrong.
     assert [call["numbers"] for call in calls] == [[2], None]
     assert len(calls[1]["contents"]) == 3
     assert result["faithfulness"]["verdict"] == "faithful"
@@ -198,7 +198,7 @@ def test_faithfulness_single_call_without_citations_or_when_disabled(monkeypatch
     uncited = asyncio.run(judge.assess_faithfulness(CONTEXT, "Atıfsız cevap.", None))
     assert uncited["citation_support"] is None
     assert uncited["faithfulness"]["verdict"] == "partial"
-    # Geçersiz atıf numarası atıf sayılmaz.
+    # An invalid citation number does not count as a citation.
     assert asyncio.run(judge.assess_faithfulness(CONTEXT, "Cevap [9].", None))["citation_support"] is None
     disabled = asyncio.run(judge.assess_faithfulness(CONTEXT, "Cevap [2].", None, two_step=False))
     assert disabled["faithfulness"]["context"] == "all"

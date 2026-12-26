@@ -1,6 +1,6 @@
-"""Arama sorgularının moda ve sıralama formülüne göre kurulması; sorgu çalıştırılmaz.
+"""Building search queries by mode and ranking formula; no query is executed.
 
-Birleştirme (RRF), depo arayüzü ve aşamalar için bkz. test_retrieval_*.py.
+For fusion (RRF), the store interface and the stages see test_retrieval_*.py.
 """
 
 import asyncio
@@ -36,7 +36,7 @@ def test_ts_rank_keyword_sql_needs_no_embedding():
     sql = build_keyword_sql("ts_rank_cd")
     assert "%(embedding)s" not in sql
     assert "ts_rank_cd" in sql and "%(query)s" in sql
-    # İki dilde de durak kelime olmayanlar kalır.
+    # Those that are not stop words in either language remain.
     assert sql.count("numnode(plainto_tsquery(") == 2
 
 
@@ -45,7 +45,7 @@ def test_bm25_keyword_sql():
     assert "ts_rank_cd(" not in sql
     for param in ("%(query)s", "%(k1)s", "%(b)s", "%(avg_length)s", "%(limit)s"):
         assert param in sql
-    # IDF: nadir kök yüksek ağırlık alır.
+    # IDF: a rare stem gets a high weight.
     assert "ln(1 + (stats.n - df.df + 0.5) / (df.df + 0.5))" in sql
 
 
@@ -60,7 +60,7 @@ def test_keyword_sql_shape(ranker):
 @pytest.mark.parametrize(("sql_for", "count"), [
     (lambda filtered: pgvector.build_sql(filtered), 1),
     (lambda filtered: build_keyword_sql("ts_rank_cd", filtered), 1),
-    # BM25'te hem aday sorgusu hem belge sayısı (IDF) filtrelenir.
+    # In BM25 both the candidate query and the document count (IDF) are filtered.
     (lambda filtered: build_keyword_sql("bm25", filtered), 2),
 ])
 def test_document_filter_is_applied_to_every_candidate_query(sql_for, count):
@@ -86,7 +86,7 @@ def test_invalid_vector_store():
 
 
 def test_sql_has_no_bare_percent_signs():
-    # psycopg parametreli sorguda yalın '%' hata verir; yalnızca %(ad)s ve %s yer tutucuları olmalı.
+    # A bare '%' raises an error in a psycopg parameterized query; only %(name)s and %s placeholders may be present.
     sqls = [pgvector.build_sql(True), retrieval._TERMS_SQL, retrieval._CHUNKS_SQL]
     sqls += [build_keyword_sql(ranker, filtered=True) for ranker in retrieval.KEYWORD_RANKERS]
     for sql in sqls:
@@ -101,7 +101,7 @@ def test_search_requires_embedding_for_vector_modes():
 
 
 def test_search_with_empty_document_filter_returns_nothing_without_query():
-    # Veritabanı havuzu açık değil; boş filtre sorgu atmadan boş liste döndürmeli.
+    # The database pool is not open; an empty filter must return an empty list without running a query.
     assert db.pool is None
     assert asyncio.run(retrieval.search("soru", None, top_k=3, mode="keyword", document_ids=[])) == []
 

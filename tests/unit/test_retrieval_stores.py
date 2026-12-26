@@ -1,4 +1,4 @@
-"""Vektör deposu arayüzü, Qdrant istek gövdeleri, seyrek vektörler ve eşitleme planı. Ağ gerektirmez."""
+"""Vector store interface, Qdrant request bodies, sparse vectors and sync plan. Needs no network."""
 
 import asyncio
 import json
@@ -12,7 +12,7 @@ from app.vectorstores import SparseVector, VectorHit, VectorStore, VectorStoreEr
 
 DOC = uuid4()
 
-# ---------------------------------------------------------------- arayüz ve kayıt
+# ---------------------------------------------------------------- interface and registry
 
 
 def test_registry():
@@ -61,7 +61,7 @@ def test_pgvector_reloptions():
     assert pgvector.parse_reloptions(["fillfactor=90", "bozuk"]) == {"fillfactor": 90}
 
 
-# ---------------------------------------------------------------- Qdrant istek gövdeleri
+# ---------------------------------------------------------------- Qdrant request bodies
 
 
 def test_collection_config():
@@ -69,7 +69,7 @@ def test_collection_config():
     assert config["vectors"]["dense"] == {
         "size": 1024, "distance": "Cosine", "hnsw_config": {"m": 16, "ef_construct": 100},
     }
-    # IDF'yi Qdrant uygular; belge tarafı BM25 ağırlıkları bizden gider.
+    # Qdrant applies the IDF; the document-side BM25 weights come from us.
     assert config["sparse_vectors"] == {"sparse": {"modifier": "idf"}}
 
 
@@ -103,7 +103,7 @@ def test_hybrid_query_prefetches_dense_and_sparse_with_rrf():
     dense, lexical = body["prefetch"]
     assert dense["using"] == "dense" and dense["query"] == [0.1]
     assert lexical["using"] == "sparse" and lexical["query"] == {"indices": [7], "values": [1.0]}
-    # Belge filtresi iki ön aramaya da uygulanır.
+    # The document filter is applied to both prefetches.
     assert all(p["filter"]["must"][0]["key"] == "document_id" for p in body["prefetch"])
 
 
@@ -155,7 +155,7 @@ def test_qdrant_errors_become_vector_store_error(monkeypatch):
     store = _store_with(missing, monkeypatch)
     with pytest.raises(VectorStoreError, match="Qdrant 404"):
         asyncio.run(store.search([0.1], limit=1))
-    # Koleksiyon yoksa bilgi sorgusu None döner (hata değil), durum uç noktası çalışır.
+    # If the collection does not exist the info query returns None (not an error); the status endpoint works.
     assert asyncio.run(store.collection_info()) is None
     status = asyncio.run(store.status())
     assert status["available"] is True and status["collection_exists"] is False and status["count"] == 0
@@ -169,7 +169,7 @@ def test_qdrant_status_when_down_does_not_raise(monkeypatch):
     assert status["available"] is False and "ulaşılamıyor" in status["error"]
 
 
-# ---------------------------------------------------------------- seyrek vektörler
+# ---------------------------------------------------------------- sparse vectors
 
 
 def test_term_index_is_stable_and_32_bit():
@@ -188,9 +188,9 @@ def test_query_vector():
 def test_document_vector_saturates_term_frequency():
     once = sparse.document_vector([("iade", 1)], length=150)
     many = sparse.document_vector([("iade", 10)], length=150)
-    # Ortalama uzunlukta tek geçiş: tf*(k1+1)/(tf+k1) = 1.
+    # A single occurrence at average length: tf*(k1+1)/(tf+k1) = 1.
     assert once.values == [pytest.approx(1.0)]
-    # 10 kez geçmek 10 kat değil, k1+1 sınırına yaklaşan bir ağırlık verir.
+    # Occurring 10 times gives not 10x but a weight approaching the k1+1 limit.
     assert 1.0 < many.values[0] < sparse.BM25_K1 + 1
 
 
@@ -204,12 +204,12 @@ def test_document_vector_skips_zero_counts():
     assert sparse.document_vector([("iade", 0)]) == SparseVector([], [])
 
 
-# ---------------------------------------------------------------- eşitleme
+# ---------------------------------------------------------------- sync
 
 
 def test_sync_plan():
     upsert, delete = sync.plan(pg_ids={1, 2, 3}, store_ids={2, 3, 9}, dirty_ids={3, 8})
-    # 1 eksik, 3 yerinde güncellenmiş; 8 artık PostgreSQL'de yok (yazılmaz); 9 silinmiş belgeye ait.
+    # 1 is missing, 3 was updated in place; 8 is no longer in PostgreSQL (not written); 9 belongs to a deleted document.
     assert upsert == [1, 3]
     assert delete == [9]
     assert sync.plan(set(), set(), set()) == ([], [])
@@ -232,6 +232,6 @@ def test_row_to_point():
     assert sorted(point["vector"]["sparse"]["indices"]) == sorted(
         [sparse.term_index("iade"), sparse.term_index("gün")]
     )
-    # Boş parça (kök yok) da geçerli bir nokta üretir.
+    # An empty chunk (no stems) also produces a valid point.
     empty = sync.row_to_point({**row, "terms": None, "length": 0})
     assert empty["vector"]["sparse"] == {"indices": [], "values": []}

@@ -1,6 +1,6 @@
-"""Çalışma zamanı ayarları: varsayılan arama/üretim seçenekleri veritabanında durur, yeniden başlatmadan değişir.
+"""Runtime settings: the default retrieval/generation options live in the database and change without a restart.
 
-Bkz. `_settings_store.py` (katman sırası) ve `docs/api/chat.md`.
+See `_settings_store.py` (layer order) and `docs/api/chat.md`.
 """
 
 from typing import Any
@@ -25,11 +25,11 @@ async def _current() -> dict[str, Any]:
         defaults[name] = store.merge_layers(model, base, None).model_dump(mode="json")
         values[name] = store.merge_layers(model, base, overrides[name], None).model_dump(mode="json")
     return {
-        # Geçerli değerler (varsayılan + .env + kayıtlı ayar).
+        # Effective values (default + .env + stored setting).
         **values,
-        # Yalnızca veritabanında kayıtlı, varsayılandan farklı alanlar.
+        # Only the fields stored in the database that differ from the default.
         "overrides": overrides,
-        # Varsayılana dönünce geçerli olacak değerler.
+        # The values that would apply after a reset to defaults.
         "defaults": defaults,
         "updated_at": updated["at"] if updated else None,
     }
@@ -42,13 +42,13 @@ async def get_settings():
 
 @router.get("/schema")
 async def get_schema():
-    """Ayar alanları: ad, tür, izin verilen değerler, sınırlar, varsayılan, açıklama. Arayüz formu bundan üretilir."""
+    """Setting fields: name, type, allowed values, limits, default, description. The UI form is built from this."""
     return store.describe_schema()
 
 
 @router.get("/templates")
 async def get_templates():
-    """Hazır sistem istemi şablonları (kullanıcı tanımlı şablon bunlardan biri düzenlenerek yazılabilir)."""
+    """Built-in system prompt templates (a custom template can be written by editing one of these)."""
     return [{"name": name, "reminder": None, **template} for name, template in prompts.TEMPLATES.items()] + [
         {
             "name": prompts.CUSTOM_TEMPLATE,
@@ -61,7 +61,7 @@ async def get_templates():
 
 
 async def check_chat_model(name: str) -> dict | None:
-    """Varsayılan yapılacak sohbet modeli indirilmiş ve sohbet modeli mi? Ollama'ya erişilemiyorsa denetlenmez."""
+    """Is the chat model being made the default pulled, and a chat model? Not checked if Ollama is unreachable."""
     try:
         model = await ollama.find_model(name)
     except ollama.OllamaError:
@@ -75,9 +75,9 @@ async def check_chat_model(name: str) -> dict | None:
 
 @router.put("")
 async def put_settings(body: dict[str, dict[str, Any]] = Body(...)):
-    """Kısmi güncelleme: `{"rag": {...}, "generation": {...}, "server": {...}}`.
+    """Partial update: `{"rag": {...}, "generation": {...}, "server": {...}}`.
 
-    Yalnızca verilen alanlar değişir. Bir alana `null` vermek o alanın kaydını siler (varsayılana döner).
+    Only the given fields change. Setting a field to `null` deletes its stored value (it returns to the default).
     """
     unknown = set(body) - set(store.SECTIONS)
     if unknown:
@@ -106,15 +106,15 @@ async def put_settings(body: dict[str, dict[str, Any]] = Body(...)):
 
 
 class ResetRequest(BaseModel):
-    # Boşsa tüm bölümler.
+    # All sections if empty.
     section: str | None = None
-    # Boşsa bölümün tüm alanları.
+    # All fields of the section if empty.
     keys: list[str] | None = None
 
 
 @router.post("/reset")
 async def reset_settings(body: ResetRequest | None = None):
-    """Varsayılana döndürür: tüm ayarlar, tek bölüm ya da bölümün seçilen alanları."""
+    """Resets to defaults: all settings, a single section, or selected fields of a section."""
     body = body or ResetRequest()
     if body.section is None:
         if body.keys:

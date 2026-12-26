@@ -1,4 +1,4 @@
-"""Ollama istemcisinin saf parçaları: hata sınıfları, model özeti, eşzamanlılık sınırlayıcısı."""
+"""Pure parts of the Ollama client: error classes, model summary, concurrency limiter."""
 
 import asyncio
 
@@ -34,7 +34,7 @@ def test_describe_embedding_model_by_capability_and_by_family():
     show = {"capabilities": ["embedding"], "model_info": {"bert.context_length": 8192, "bert.embedding_length": 1024}}
     model = ollama.describe_model(tag, show, None)
     assert model["kind"] == "embedding" and model["embedding_length"] == 1024
-    # Yetenek listesi yoksa aileden tahmin edilir.
+    # Without a capability list, it is guessed from the family.
     assert ollama.describe_model(tag, None, None)["kind"] == "embedding"
     assert ollama.describe_model(TAG, None, None)["kind"] == "chat"
 
@@ -103,7 +103,7 @@ def test_limiter_runs_up_to_limit_and_queues_the_rest_in_order():
         first.release()
         await asyncio.sleep(0)
         assert order == ["third"] and limiter.snapshot() == {"active": 2, "waiting": 1, "limit": 2}
-        first.release()  # ikinci kez bırakmak sayacı bozmaz
+        first.release()  # releasing a second time does not corrupt the counter
         second.release()
         await asyncio.gather(*tasks)
         assert order == ["third", "fourth"]
@@ -126,7 +126,7 @@ def test_limiter_cancelled_waiter_leaves_the_queue():
             await task
         assert limiter.snapshot() == {"active": 1, "waiting": 0, "limit": 1}
         holder.release()
-        # Vazgeçen bekleyen yuvayı tüketmemiş olmalı.
+        # The waiter that gave up must not have consumed the slot.
         return limiter.enter(1).position, limiter.snapshot()
 
     assert asyncio.run(go()) == (0, {"active": 1, "waiting": 0, "limit": 1})

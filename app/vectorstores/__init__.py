@@ -1,4 +1,4 @@
-"""Vektör depoları. Yeni depo: `VectorStore`'u uygulayın ve `STORES` sözlüğüne ekleyin."""
+"""Vector stores. New store: implement `VectorStore` and add it to the `STORES` dict."""
 
 from typing import Literal, get_args
 
@@ -8,7 +8,7 @@ from .qdrant import QdrantStore
 
 StoreName = Literal["pgvector", "qdrant"]
 NAMES: tuple[str, ...] = get_args(StoreName)
-# Her şeyin kaynağı olan ve her zaman kullanılabilen depo; diğerleri hata verirse buna dönülür.
+# The store that is the source of everything and always available; if the others fail we fall back to it.
 FALLBACK = "pgvector"
 
 STORES: dict[str, VectorStore] = {"pgvector": PgVectorStore(), "qdrant": QdrantStore()}

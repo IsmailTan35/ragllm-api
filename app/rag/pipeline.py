@@ -1,18 +1,19 @@
-"""RAG hattı: sorgu yeniden yazma → sorgu genişletme → embedding → arama → reranker → LLM.
+"""RAG pipeline: query rewriting → query expansion → embedding → search → reranker → LLM.
 
-Giriş noktaları:
-- `answer(ctx)`: sohbet uç noktasının kullandığı tek giriş; `sources`, `token`, `error` olaylarını üretir.
-- `search(query, options)`: LLM olmadan yalnızca arama aşamaları (`POST /api/search` ve `scripts/eval.py`).
+Entry points:
+- `answer(ctx)`: the single entry used by the chat endpoint; emits the `sources`, `token`, `error` events.
+- `search(query, options)`: only the search stages, without the LLM (`POST /api/search` and `scripts/eval.py`).
 
-Araya aşama eklemek (ör. sorgu genişletme, reranker):
-1. `async def stage(ctx: RagContext) -> None` imzalı bir fonksiyon yazın (tercihen `app/rag/` altında
-   kendi dosyasında). `ctx` üzerindeki alanları okuyup değiştirir: `query`, `embedding`, `hits`...
-2. Aşama kendi seçeneğine bakıp kapalıysa hiçbir şey yapmadan döner (`if not ctx.options.rerank: return`).
-3. Süreyi `with ctx.trace.span("rerank"):` ile ölçün; ek veriyi `ctx.trace.extra["rerank"]` içine yazın.
-4. Fonksiyonu `RETRIEVAL_STAGES` listesinde doğru sıraya ekleyin. Liste hem sohbette hem `/api/search`
-   ve `eval` betiğinde çalıştığı için yeni aşama `--mode` gibi doğrudan ölçülebilir.
-Yeni bir seçenek gerekiyorsa `RagOptions`'a varsayılanı eski davranışı koruyan bir alan ekleyin; alan
-kendiliğinden `POST /api/chat` gövdesindeki `options` içinde kabul edilir ve ize yazılır.
+Adding a stage in between (e.g. query expansion, reranker):
+1. Write a function with the signature `async def stage(ctx: RagContext) -> None` (preferably in its own
+   file under `app/rag/`). It reads and modifies the fields on `ctx`: `query`, `embedding`, `hits`...
+2. The stage checks its own option and returns without doing anything when it is off
+   (`if not ctx.options.rerank: return`).
+3. Measure the duration with `with ctx.trace.span("rerank"):`; write extra data into `ctx.trace.extra["rerank"]`.
+4. Add the function to the `RETRIEVAL_STAGES` list at the right position. Because the list runs in chat as
+   well as in `/api/search` and the `eval` script, the new stage can be measured directly, like `--mode`.
+If a new option is needed, add a field to `RagOptions` whose default keeps the old behaviour; the field is
+automatically accepted in `options` in the `POST /api/chat` body and written to the trace.
 """
 
 import logging
@@ -40,45 +41,45 @@ SNIPPET_CHARS = 400
 
 
 class RagOptions(BaseModel):
-    """Bir isteğin arama ve üretim seçenekleri. Verilmeyen alanlar `.env` ayarlarına düşer."""
+    """Search and generation options of a request. Fields that are not given fall back to the `.env` settings."""
 
     model_config = ConfigDict(extra="forbid")
 
     mode: SearchMode = "hybrid"
-    # Modele verilen parça sayısı; None ise TOP_K ayarı.
+    # Number of chunks given to the model; if None, the TOP_K setting.
     top_k: int | None = Field(default=None, ge=1, le=50)
-    # Vektör ve anahtar kelime aramalarının her birinden alınan aday sayısı.
+    # Number of candidates taken from each of the vector and keyword searches.
     candidates: int = Field(default=retrieval.CANDIDATES, ge=1, le=500)
     temperature: float = Field(default=0.2, ge=0, le=2)
-    # Cevap modeli; None ise LLM_MODEL ayarı.
+    # Answer model; if None, the LLM_MODEL setting.
     model: str | None = Field(default=None, min_length=1, max_length=200)
-    # Verilirse arama yalnızca bu belgelerde yapılır.
+    # If given, the search runs only in these documents.
     document_ids: list[UUID] | None = None
-    # Hibrit birleştirme (ağırlıklı RRF): parçanın puanı = Σ ağırlık / (rrf_k + listedeki sıra).
+    # Hybrid fusion (weighted RRF): chunk score = Σ weight / (rrf_k + rank in the list).
     vector_weight: float = Field(default=retrieval.VECTOR_WEIGHT, ge=0, le=10)
     keyword_weight: float = Field(default=retrieval.KEYWORD_WEIGHT, ge=0, le=10)
     rrf_k: int = Field(default=retrieval.RRF_K, ge=1, le=1000)
-    # Anahtar kelime adaylarının sıralaması: ts_rank_cd (PostgreSQL) ya da bm25 (nadir terim daha değerli).
+    # Ranking of the keyword candidates: ts_rank_cd (PostgreSQL) or bm25 (a rare term is worth more).
     keyword_ranker: KeywordRanker = retrieval.KEYWORD_RANKER
-    # Kısa, kod benzeri sorgularda ("RMA-4471") anahtar kelime listesini öne al (bkz. retrieval.is_code_query).
+    # For short, code-like queries ("RMA-4471") favour the keyword list (see retrieval.is_code_query).
     code_boost: bool = True
-    # Cross-encoder ile yeniden sıralama; None ise RERANK ayarı. Servis kapalıysa atlanır (ize yazılır).
+    # Reranking with a cross-encoder; if None, the RERANK setting. Skipped if the service is down (traced).
     rerank: bool | None = None
-    # Reranker'a verilen aday sayısı (aramanın ilk N sonucu); top_k'dan küçükse top_k kullanılır.
+    # Number of candidates given to the reranker (first N search results); if smaller than top_k, top_k is used.
     rerank_candidates: int = Field(default=reranker.CANDIDATES, ge=1, le=200)
-    # Sorgu genişletme: none, multi_query (LLM soruyu yeniden yazar), hyde (LLM varsayımsal cevap yazar).
+    # Query expansion: none, multi_query (LLM rewrites the question), hyde (LLM writes a hypothetical answer).
     query_expansion: ExpansionMode = "none"
-    # multi_query'de üretilen ek sorgu sayısı.
+    # Number of extra queries produced in multi_query.
     expansion_queries: int = Field(default=expansion.QUERIES, ge=1, le=6)
-    # Vektör deposu: pgvector ya da qdrant; None ise VECTOR_STORE ayarı. Depo kapalıysa pgvector'e dönülür.
+    # Vector store: pgvector or qdrant; if None, the VECTOR_STORE setting. Falls back to pgvector if it is down.
     vector_store: StoreName | None = None
-    # mode=hybrid iken birleştirmeyi deponun kendisi yapsın (Qdrant: yoğun + seyrek BM25 vektör, sunucuda RRF).
+    # With mode=hybrid, let the store do the fusion itself (Qdrant: dense + sparse BM25 vector, RRF on the server).
     native_hybrid: bool = False
-    # HNSW arama genişliği (pgvector hnsw.ef_search, Qdrant hnsw_ef); None ise deponun varsayılanı.
+    # HNSW search width (pgvector hnsw.ef_search, Qdrant hnsw_ef); if None, the store's default.
     ef_search: int | None = Field(default=None, ge=1, le=10000)
 
     def resolved(self) -> "RagOptions":
-        """None bırakılan alanları ayarlardan doldurur."""
+        """Fills the fields left as None from the settings."""
         store = self.vector_store or settings.vector_store
         return self.model_copy(
             update={
@@ -92,19 +93,19 @@ class RagOptions(BaseModel):
 
 @dataclass
 class RagContext:
-    """Aşamalar arasında taşınan durum. Her aşama okuduğu ve yazdığı alanları burada tutar."""
+    """State carried between the stages. Each stage keeps the fields it reads and writes here."""
 
     question: str
     options: RagOptions
     trace: Trace
     history: list[dict] = field(default_factory=list)
-    # Aramada kullanılan sorgu (takip sorularında yeniden yazılmış hali).
+    # Query used in the search (the rewritten form for follow-up questions).
     query: str = ""
-    # Aramada kullanılan tüm sorgular: ilki `query`, sonrakiler sorgu genişletmenin ürettikleri.
+    # All queries used in the search: the first is `query`, the rest are produced by query expansion.
     queries: list[SearchQuery] = field(default_factory=list)
-    # İlk sorgunun embedding'i (geriye dönük; tüm vektörler `queries` içindedir).
+    # Embedding of the first query (backward compatibility; all vectors are in `queries`).
     embedding: list[float] | None = None
-    # Arama sonuçları, modele verilecek sırayla.
+    # Search results, in the order they are given to the model.
     hits: list[dict] = field(default_factory=list)
     answer: str = ""
 
@@ -128,11 +129,11 @@ def new_context(
     return RagContext(question=question, options=resolved, trace=trace, history=history or [], query=question)
 
 
-# ---------------------------------------------------------------- aşamalar
+# ---------------------------------------------------------------- stages
 
 
 async def rewrite_query(ctx: RagContext) -> None:
-    """Takip sorularını ("peki ya o?") aramada işe yarayacak bağımsız bir sorguya çevirir."""
+    """Turns follow-up questions ("peki ya o?") into a standalone query that works for search."""
     ctx.query = ctx.question
     if ctx.history:
         with ctx.trace.span("rewrite"):
@@ -147,7 +148,7 @@ async def rewrite_query(ctx: RagContext) -> None:
 
 
 async def embed_query(ctx: RagContext) -> None:
-    """Vektör aramasına girecek tüm sorguları tek çağrıda embedding'e çevirir."""
+    """Embeds all queries that go into the vector search in a single call."""
     if not ctx.queries:
         ctx.queries = [SearchQuery(ctx.query)]
     if not retrieval.uses_embedding(ctx.options.mode):
@@ -161,7 +162,7 @@ async def embed_query(ctx: RagContext) -> None:
 
 
 def retrieval_limit(options: RagOptions) -> int:
-    """Aramadan istenen parça sayısı: reranker açıksa ona verilecek aday sayısı, değilse top_k."""
+    """Number of chunks requested from the search: the reranker's candidate count if it is on, otherwise top_k."""
     return max(options.top_k, options.rerank_candidates) if options.rerank else options.top_k
 
 
@@ -189,7 +190,7 @@ async def retrieve(ctx: RagContext) -> None:
         ctx.trace.extra["vector_store"] = info
 
 
-# LLM'den önce sırayla çalışan aşamalar. Yeni aşamalar buraya eklenir (bkz. modül açıklaması).
+# Stages that run in order before the LLM. New stages are added here (see the module docstring).
 RETRIEVAL_STAGES: list[Stage] = [rewrite_query, expand_query, embed_query, retrieve, rerank]
 
 
@@ -202,7 +203,7 @@ async def run_retrieval(ctx: RagContext) -> None:
 
 
 async def generate(ctx: RagContext) -> AsyncIterator[str]:
-    """Cevabı parça parça üretir. `first_token_ms` ve `llm_ms`, LLM isteğinin başından ölçülür."""
+    """Generates the answer token by token. `first_token_ms` and `llm_ms` are measured from the LLM request start."""
     messages = prompts.build_messages(ctx.history, ctx.question, ctx.hits)
     start = time.perf_counter()
     try:
@@ -215,11 +216,11 @@ async def generate(ctx: RagContext) -> AsyncIterator[str]:
         ctx.trace.mark("llm", start)
 
 
-# ---------------------------------------------------------------- giriş noktaları
+# ---------------------------------------------------------------- entry points
 
 
 def build_sources(hits: list[dict]) -> list[dict]:
-    """Arayüze giden kaynak listesi; `n`, cevaptaki [n] atıflarının numarasıdır."""
+    """Source list sent to the UI; `n` is the number of the [n] citations in the answer."""
     return [
         {
             "n": n,
@@ -235,7 +236,7 @@ def build_sources(hits: list[dict]) -> list[dict]:
 
 
 async def search(query: str, options: RagOptions | None = None) -> RagContext:
-    """Yalnızca arama aşamalarını çalıştırır (geçmiş olmadığı için sorgu yeniden yazılmaz)."""
+    """Runs only the search stages (there is no history, so the query is not rewritten)."""
     ctx = new_context(query, options=options)
     await run_retrieval(ctx)
     ctx.trace.finish()
@@ -243,17 +244,17 @@ async def search(query: str, options: RagOptions | None = None) -> RagContext:
 
 
 async def answer(ctx: RagContext) -> AsyncIterator[dict]:
-    """Soruyu cevaplar ve akış olaylarını üretir: `sources`, ardından `token`'lar; hata olursa `error`.
+    """Answers the question and emits the stream events: `sources`, then the `token`s; `error` on failure.
 
-    Hata fırlatmaz: hata `error` olayı olarak iletilir ve `ctx.trace.error` içine yazılır. Bittiğinde
-    `ctx.answer`, `ctx.hits` ve `ctx.trace` doludur; cevabı ve izi kaydetmek çağıranın işidir.
+    Does not raise: the error is passed on as an `error` event and written into `ctx.trace.error`. When it
+    finishes, `ctx.answer`, `ctx.hits` and `ctx.trace` are filled; saving the answer and trace is up to the caller.
     """
     try:
         await run_retrieval(ctx)
         yield {"type": "sources", "sources": build_sources(ctx.hits), "query": ctx.query}
         async for token in generate(ctx):
             yield {"type": "token", "text": token}
-    except Exception as exc:  # noqa: BLE001 - hata akışın içinde kullanıcıya iletilir
+    except Exception as exc:  # noqa: BLE001 - the error is passed to the user inside the stream
         log.exception("Cevap üretilemedi")
         ctx.trace.fail(exc)
         yield {"type": "error", "message": str(exc)}

@@ -1,4 +1,4 @@
-"""Kurala dayalı cevap kontrolleri: sayı/kod eşleşmesi, atıflar, bağlamda olmayan sayılar, çekimserlik, dil."""
+"""Rule-based answer checks: number/code matching, citations, numbers not in the context, abstention, language."""
 
 import pytest
 
@@ -21,22 +21,22 @@ def test_extract_numbers_formats():
         ("İade süresi 14 takvim günüdür [1].", "14", True),
         ("İade süresi 140 gündür.", "14", False),
         ("2014 yılında", "14", False),
-        ("Yalnızca [14] numaralı kaynak.", "14", False),  # atıf numarası sayı değildir
-        ("XR-2040'ın pili", "2040", False),  # kodun içindeki rakam sayı değildir
+        ("Yalnızca [14] numaralı kaynak.", "14", False),  # a citation number is not a number
+        ("XR-2040'ın pili", "2040", False),  # a digit inside a code is not a number
         ("Limit 4,500 TL.", "4500", True),
         ("Kargo 1.500 TL üzeri ücretsiz.", "1500", True),
         ("Her saat 1,5 saat izin sayılır.", "1.5", True),
         ("En geç saat 10:00'a kadar.", "10.00", True),
         ("Sürüm 3.8.5 gerekir.", "3.8.5", True),
         ("Sürüm 3.8 gerekir.", "3.8.5", False),
-        ("Üç gün uzaktan çalışılabilir.", "3", True),  # yazıyla sayı
+        ("Üç gün uzaktan çalışılabilir.", "3", True),  # number written out in words
         ("Up to three days per week.", "3", True),
-        ("Bir gün izin verilir.", "1", False),  # "bir" belirsiz tanımlık da olabilir: yazıyla 1 sayılmaz
-        ("Report it on the same day.", "10", False),  # İngilizce "on" Türkçe 10 değildir
+        ("Bir gün izin verilir.", "1", False),  # "bir" may also be the indefinite article: not counted as a written 1
+        ("Report it on the same day.", "10", False),  # English "on" is not Turkish 10
         ("Renk gridir.", "gri", True),
         ("GRAY modeli", "gray", True),
         ("IP65 koruma sınıfı", "ip65", True),
-        ("İade ve Değişim Politikası", "iade ve değişim", True),  # İ/ı katlama
+        ("İade ve Değişim Politikası", "iade ve değişim", True),  # İ/ı folding
     ],
 )
 def test_fact_present(answer, fact, expected):
@@ -98,7 +98,7 @@ def test_citations_correct():
 
 
 def test_citation_points_to_wrong_chunk():
-    # 30 bilgisi [3] numaralı parçada yok.
+    # The 30 is not in chunk number [3].
     result = checks.check_citations("Bireysel için 14 gün [1], kurumsal için 30 gün [3].", HITS, CASE)
     assert result["fact_support"] == {"total": 2, "supported": 1, "uncited": 0}
     assert result["precision"] == 0.5
@@ -120,17 +120,17 @@ def test_citation_without_key_facts_uses_evidence():
     case = {"expected_files": ["iade.md"], "evidence": ["14 takvim günü"], "key_facts": []}
     assert checks.check_citations("Süre politikada yazıyor [1].", HITS, case)["ok"] is True
     assert checks.check_citations("Süre politikada yazıyor [3].", HITS, case)["ok"] is False
-    # Ne alıntı ne beklenen belge var: ölçülemez.
+    # Neither an excerpt nor an expected document: cannot be measured.
     assert checks.check_citations("Bir şey [1].", HITS, {"key_facts": []})["ok"] is None
 
 
 def test_ungrounded_numbers():
     assert checks.ungrounded_numbers("İade süresi 14 gündür [1].", HITS) == []
-    # Model doğru parçayı buldu ama sayıyı yanlış aktardı.
+    # The model found the right chunk but reported the number wrong.
     assert checks.ungrounded_numbers("İade süresi 15 gündür [1], kargo 89 TL.", HITS) == ["15"]
-    # Sorudaki sayı ve madde numaraları sayılmaz.
+    # Numbers in the question and list item numbers are not counted.
     assert checks.ungrounded_numbers("1. adım: 20 gün bekleyin", HITS, question="20 gün yeter mi?") == []
-    # Bağlamda yazıyla geçen sayı bulunmuş sayılır.
+    # A number written out in words in the context counts as found.
     hits = [{"content": "Yedi gün içinde kargoya verilmeyen talepler iptal edilir."}]
     assert checks.ungrounded_numbers("7 gün içinde kargoya verilmeli.", hits) == []
 

@@ -1,7 +1,7 @@
-"""Geri bildirim: asistan mesajına beğeni/beğenmeme, isteğe bağlı neden etiketi ve yorum.
+"""Feedback: like/dislike on an assistant message, with an optional reason tag and comment.
 
-Her geri bildirim cevabı üreten ize (`traces`) bağlanır; böylece beğenilmeyen cevabın sorusu,
-getirilen parçaları ve seçenekleri birlikte incelenebilir ve değerlendirme kümesine aktarılabilir.
+Each feedback is linked to the trace (`traces`) that produced the answer; this way a disliked answer's
+question, retrieved chunks and options can be examined together and exported to the evaluation set.
 """
 
 import json
@@ -39,7 +39,7 @@ class FeedbackRequest(BaseModel):
 
 
 async def _trace_for(message: dict) -> Any:
-    """Mesajı üreten iz: önce mesajın `meta.trace_id` alanı, yoksa bu mesaja bağlı en yeni iz."""
+    """The trace that produced the message: first the message's `meta.trace_id`, else the newest trace linked to it."""
     trace_id = (message["meta"] or {}).get("trace_id")
     if trace_id:
         row = await db.fetch_one("SELECT id FROM traces WHERE id = %s", (trace_id,))
@@ -53,13 +53,13 @@ async def _trace_for(message: dict) -> Any:
 
 @router.get("/feedback/reasons")
 async def list_reasons():
-    """Neden etiketleri ve arayüzde gösterilecek adları."""
+    """Reason tags and the names to show for them in the UI."""
     return [{"value": value, "label": label} for value, label in REASONS.items()]
 
 
 @router.put("/messages/{message_id}/feedback")
 async def put_feedback(message_id: int, body: FeedbackRequest):
-    """Geri bildirimi kaydeder ya da değiştirir (mesaj başına tek kayıt)."""
+    """Saves or changes the feedback (one record per message)."""
     message = await db.fetch_one("SELECT id, role, meta FROM messages WHERE id = %s", (message_id,))
     if message is None:
         raise HTTPException(404, "Mesaj bulunamadı")
@@ -115,7 +115,7 @@ async def _query(rating: str, reason: str | None, limit: int | None, offset: int
         """,
         params if limit is None else [*params, limit, offset],
     )
-    # Parça metinleri izde tutulmaz; kimlikleriyle topluca okunur (silinmiş belgede kaynak alıntısına düşülür).
+    # Chunk texts are not kept in the trace; they are read in bulk by id (falls back to the source snippet if deleted).
     chunk_ids = {hit["chunk_id"] for row in rows for hit in (row["hits"] or []) if hit.get("chunk_id")}
     contents: dict[int, str] = {}
     if chunk_ids:
@@ -125,10 +125,10 @@ async def _query(rating: str, reason: str | None, limit: int | None, offset: int
 
 
 def shape_item(row: dict, contents: dict[int, str]) -> dict[str, Any]:
-    """Liste öğesi: geri bildirim + soru + modele verilen parçalar + cevap."""
+    """List item: feedback + question + the chunks given to the model + answer."""
     sources = {source.get("n"): source for source in (row["sources"] or [])}
     meta = row["message_meta"] or {}
-    # Modele yalnızca bağlam bütçesine sığan parçalar verilmiştir; kayıtlı kaynak listesi bunlardır.
+    # The model was given only the chunks that fit the context budget; the saved source list is those.
     hits = [hit for hit in (row["hits"] or []) if not sources or hit.get("n") in sources]
     if not hits:
         hits = [{"n": n, "chunk_id": s.get("chunk_id"), **s} for n, s in sources.items()]
@@ -168,11 +168,11 @@ def shape_item(row: dict, contents: dict[int, str]) -> dict[str, Any]:
 
 
 def eval_record(item: dict[str, Any]) -> dict[str, Any]:
-    """Değerlendirme kümesi satırı (`eval/questions.jsonl` ile aynı anahtarlar + inceleme için ek alanlar).
+    """Evaluation set row (the same keys as `eval/questions.jsonl` + extra fields for review).
 
-    `expected_file` insan tarafından doğrulanmamıştır: cevabın atıf yaptığı ilk kaynağın (yoksa en üstteki
-    parçanın) dosyasıdır ve `expected_file_verified: false` ile işaretlenir. "Kaynak yanlış" ve "alakasız"
-    geri bildirimlerinde doğru belge bilinmediği için boş bırakılır.
+    `expected_file` is not verified by a human: it is the file of the first source the answer cites (or else of
+    the top chunk) and is marked with `expected_file_verified: false`. For "wrong source" and "irrelevant"
+    feedback it is left empty because the right document is not known.
     """
     chunks = item["chunks"]
     candidate = next((c for c in chunks if c["used"]), chunks[0] if chunks else None)
@@ -205,14 +205,14 @@ async def list_feedback(
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
 ):
-    """Geri bildirimler (varsayılan: beğenilmeyenler), yeniden eskiye; her öğede soru, parçalar ve cevap."""
+    """Feedback entries (default: dislikes), newest first; each item has the question, chunks and answer."""
     items, total = await _query(rating, reason, limit, offset)
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/feedback/export")
 async def export_feedback(rating: Literal["up", "down", "all"] = "down", reason: Reason | None = None):
-    """Geri bildirimleri değerlendirme veri kümesi biçiminde (JSONL) indirir; bkz. `eval_record`."""
+    """Downloads the feedback in evaluation dataset format (JSONL); see `eval_record`."""
     items, _ = await _query(rating, reason, None, 0)
     stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M")
     return Response(

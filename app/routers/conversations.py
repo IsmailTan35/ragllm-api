@@ -1,5 +1,5 @@
-"""Sohbetler: listeleme (sayfalı), arama, okuma, yeniden adlandırma, sabitleme, arşivleme, kalıcı seçenekler,
-başlık üretme, dışa aktarma, cevap sürümleri ve silme. Mesaj üretimi `chat.py` içindedir."""
+"""Conversations: list (paginated), search, read, rename, pin, archive, persistent options,
+title generation, export, answer versions and delete. Message generation is in `chat.py`."""
 
 import json
 from datetime import UTC, datetime
@@ -33,13 +33,13 @@ SNIPPET_RADIUS = 80
 
 
 def like_pattern(text: str) -> str:
-    """ILIKE için: kullanıcının yazdığı %, _ ve \\ karakterleri düz karakter sayılır."""
+    """For ILIKE: the %, _ and \\ characters typed by the user are treated as plain characters."""
     escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     return f"%{escaped}%"
 
 
 def snippet(content: str, needle: str, radius: int = SNIPPET_RADIUS) -> str:
-    """Eşleşmenin çevresinden kısa bir alıntı; eşleşme bulunamazsa metnin başı."""
+    """A short excerpt around the match; the start of the text if no match is found."""
     flat = " ".join(content.split())
     index = flat.lower().find(needle.lower())
     if index < 0:
@@ -56,10 +56,10 @@ async def list_conversations(
     pinned: bool | None = None,
     q: str | None = Query(default=None, min_length=1, max_length=200),
 ):
-    """Sabitlenenler önce, sonra son güncellenen. Arşivlenenler varsayılan olarak gizlidir.
+    """Pinned first, then most recently updated. Archived ones are hidden by default.
 
-    `limit` verilmezse bugünkü biçim döner (düz liste); verilirse `{items, total, limit, offset}`.
-    `q` başlıkta arar (mesaj metninde arama için `/api/conversations/search`).
+    Without `limit` the current format is returned (a flat list); with it, `{items, total, limit, offset}`.
+    `q` searches the title (to search message text use `/api/conversations/search`).
     """
     where, params = [], []
     if archived != "all":
@@ -87,7 +87,7 @@ async def search_conversations(
     offset: int = Query(default=0, ge=0),
     archived: Literal["false", "true", "all"] = "all",
 ):
-    """Başlıklarda ve mesaj metinlerinde büyük/küçük harf ayırmadan arar; sohbet başına en çok 3 eşleşme döner."""
+    """Searches titles and message texts case-insensitively; returns at most 3 matches per conversation."""
     needle = q.strip()
     params: dict[str, Any] = {"p": like_pattern(needle), "limit": limit, "offset": offset}
     filter_sql = ""
@@ -151,16 +151,16 @@ async def get_conversation(conversation_id: UUID):
 
 
 class ConversationOptions(BaseModel):
-    """Sohbet bazında kalıcı seçenekler; o sohbetteki her istekte ayarların üstüne, isteğin altına gelir."""
+    """Persistent per-conversation options; on each request there they sit above the settings, below the request."""
 
     model_config = ConfigDict(extra="forbid")
 
-    # RagOptions alanlarının bir alt kümesi (ör. {"document_ids": [...], "mode": "vector"}).
+    # A subset of the RagOptions fields (e.g. {"document_ids": [...], "mode": "vector"}).
     options: dict[str, Any] | None = None
-    # GenerationOptions alanlarının bir alt kümesi (ör. {"template": "bullets"}).
+    # A subset of the GenerationOptions fields (e.g. {"template": "bullets"}).
     generation: dict[str, Any] | None = None
-    # "Yalnızca şu koleksiyonlarda ara": belge işleme çalışanının `document_ids_for_collection`
-    # yardımcı fonksiyonuyla her istekte belge listesine çevrilir.
+    # "Search only in these collections": turned into a document list on every request by the ingestion
+    # worker's `document_ids_for_collection` helper.
     collection_ids: list[str | int] | None = Field(default=None, max_length=50)
 
 
@@ -181,8 +181,8 @@ def _validated(model: type[BaseModel], data: dict[str, Any], label: str) -> dict
 
 @router.patch("/{conversation_id}")
 async def update_conversation(conversation_id: UUID, body: ConversationPatch):
-    """Yeniden adlandırma, sabitleme, arşivleme ve kalıcı seçenekler. Yalnızca verilen alanlar değişir;
-    `options`, `generation` ya da `collection_ids` için `null` o seçeneği temizler."""
+    """Rename, pin, archive and persistent options. Only the given fields change;
+    `null` for `options`, `generation` or `collection_ids` clears that option."""
     current = await db.fetch_one("SELECT options FROM conversations WHERE id = %s", (conversation_id,))
     if current is None:
         raise HTTPException(404, "Sohbet bulunamadı")
@@ -214,7 +214,7 @@ async def update_conversation(conversation_id: UUID, body: ConversationPatch):
         sets.append("options = %s::jsonb")
         params.append(json.dumps(stored, ensure_ascii=False, default=str))
     if sets:
-        # Ad, sabitleme ve seçenek değişikliği sohbeti listede yukarı taşımasın diye updated_at değişmez.
+        # updated_at is left alone so a rename, pin or option change does not move the conversation up the list.
         await db.execute(f"UPDATE conversations SET {', '.join(sets)} WHERE id = %s", [*params, conversation_id])
     conversation = await db.fetch_one(
         f"SELECT {_LIST_COLUMNS}, c.options FROM conversations c WHERE c.id = %s", (conversation_id,)
@@ -226,7 +226,7 @@ async def update_conversation(conversation_id: UUID, body: ConversationPatch):
 
 @router.post("/{conversation_id}/title")
 async def generate_title(conversation_id: UUID):
-    """Sohbetin ilk kullanıcı mesajından LLM ile kısa bir başlık üretir ve kaydeder."""
+    """Generates a short title with the LLM from the conversation's first user message and saves it."""
     conversation = await db.fetch_one("SELECT id, title FROM conversations WHERE id = %s", (conversation_id,))
     if conversation is None:
         raise HTTPException(404, "Sohbet bulunamadı")
@@ -242,13 +242,13 @@ async def generate_title(conversation_id: UUID):
     generated = bool(title)
     title = title or fallback
     await db.execute("UPDATE conversations SET title = %s WHERE id = %s", (title, conversation_id))
-    # generated=false: model cevap vermedi ya da çıktısı kullanılamadı; başlık ilk mesajdan kesildi.
+    # generated=false: the model gave no answer or its output was unusable; the title was cut from the first message.
     return {"id": conversation_id, "title": title, "generated": generated, "model": effective.rag.model}
 
 
 @router.get("/{conversation_id}/messages/{message_id}/versions")
 async def list_versions(conversation_id: UUID, message_id: int):
-    """Yeniden üretilen bir cevabın eski sürümleri (eskiden yeniye) ve güncel sürüm numarası."""
+    """The old versions of a regenerated answer (oldest to newest) and the current version number."""
     message = await db.fetch_one(
         "SELECT id, meta FROM messages WHERE id = %s AND conversation_id = %s", (message_id, conversation_id)
     )
@@ -268,7 +268,7 @@ async def export_conversation(
     format: Literal["markdown", "json"] = "markdown",
     download: bool = False,
 ):
-    """Sohbeti kaynaklarıyla dışa aktarır. `download=true` ise dosya olarak indirilir."""
+    """Exports the conversation with its sources. With `download=true` it is downloaded as a file."""
     conversation, messages = await _load(conversation_id)
     now = datetime.now(UTC)
     if format == "json":

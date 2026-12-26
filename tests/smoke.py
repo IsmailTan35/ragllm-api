@@ -1,7 +1,7 @@
-"""Uçtan uca API smoke testi. Backend imajının içinde, compose ağında çalışır (bkz. smoke.ps1).
+"""End-to-end API smoke test. Runs inside the backend image, on the compose network (see smoke.ps1).
 
-    python /tests/smoke.py main      # 1,3,4,5,6. maddeler; kalıcılık için bir belge + sohbet bırakır
-    python /tests/smoke.py persist   # backend yeniden başladıktan sonra: veriler duruyor mu, sonra temizlik
+    python /tests/smoke.py main      # items 1,3,4,5,6; leaves a document + conversation behind for persistence
+    python /tests/smoke.py persist   # after the backend restarts: is the data still there, then cleanup
 """
 
 import asyncio
@@ -71,7 +71,7 @@ def rank_of(hits: list[dict], filename: str, needle: str | None = None) -> int |
 
 async def chat(client: httpx.AsyncClient, message: str, conversation_id: str | None = None,
                options: dict | None = None) -> dict:
-    """NDJSON akışını okur; olay sırasını, cevabı ve gecikmeleri döndürür."""
+    """Reads the NDJSON stream; returns the event order, the answer and the latencies."""
     body = {"message": message} | ({"conversation_id": conversation_id} if conversation_id else {})
     if options:
         body["options"] = options
@@ -125,7 +125,7 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     print(f"  {health}")
     check("health: embed_ready ve llm_ready true", health.get("embed_ready") and health.get("llm_ready"))
 
-    # Önceki yarım kalmış çalıştırmalardan kalan test belgelerini temizle (yalnızca fixture adları).
+    # Clean up test documents left over from earlier interrupted runs (fixture names only).
     names = {p.name for p in FIXTURES.iterdir()}
     for doc in (await client.get("/api/documents")).json():
         if doc["filename"] in names:
@@ -157,9 +157,9 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     r = await upload(client, "desteklenmeyen.xyz")
     check("desteklenmeyen uzantı 400", r.status_code == 400, f"HTTP {r.status_code} {r.text[:120]}")
 
-    # Sıra ve cevap beklentileri yalnızca bu testin yüklediği belgeler üzerinde sınanır (document_ids):
-    # veritabanında başka belgeler (ör. eval/docs) yüklüyken de beklentiler aynı kalır. Filtresiz arama
-    # ayrıca sınanır: benzersiz kodlu sorgular, durak kelime sorguları ve "4b" bölümü.
+    # Rank and answer expectations are checked only against the documents this test uploaded (document_ids):
+    # the expectations stay the same even when other documents (e.g. eval/docs) are loaded. Unfiltered search
+    # is checked separately: queries with unique codes, stop-word queries and section "4b".
     corpus = list(ids.values())
 
     if "kargo-taranmis.pdf" in ids:
@@ -171,7 +171,7 @@ async def main_phase(client: httpx.AsyncClient) -> None:
 
     section("4) Arama")
     cases = [
-        # (etiket, sorgu, beklenen dosya, parçada geçmesi gereken ifade, en kötü sıra, keyword_rank dolu olmalı mı)
+        # (label, query, expected file, phrase that must appear in the chunk, worst rank, must keyword_rank be set)
         ("anlamsal TR (farklı kelimelerle)", "Bir personel senede ne kadar tatil yapabilir?", "izin-politikasi.md", "14 iş günü", 2, None),
         ("anlamsal TR (OCR belgesi)", "Paketim kaç günde elime ulaşır?", "kargo-taranmis.pdf", "teslim edilir", 2, None),
         ("anlamsal EN", "How often is the data saved to a safe copy?", "server-maintenance.pdf", "backup", 3, None),
@@ -256,8 +256,8 @@ async def main_phase(client: httpx.AsyncClient) -> None:
     check("takip sorusu bağımsız sorguya çevrildi (iade geçiyor)", "iade" in (c2["query"] or "").lower(), c2["query"] or "")
     check("takip sorusunda doğru bağlam ilk 2 kaynakta", rank_of(c2["sources"], "iade-proseduru.docx") in (1, 2),
           f"kaynaklar={[s['filename'] for s in c2['sources']]}")
-    # "O ne kadar sürüyor?" belgede iki yere denk gelir: talebin sonuçlanma süresi (14 gün) ve ürün grubuna göre
-    # iade süreleri (15 / 30 / 7 gün). Model ikisinden birini seçebilir; ikisi de belgeye dayalı cevaptır.
+    # "O ne kadar sürüyor?" matches two places in the document: the time to resolve the request (14 days) and the
+    # return periods by product group (15 / 30 / 7 days). The model may pick either; both are grounded answers.
     check("takip cevabı belgedeki bir süreyi içeriyor (14 gün ya da 15/30/7 gün)",
           bool(re.search(r"\b(14|15|30|7)\s+gün", c2["answer"])), c2["answer"][:120])
 
@@ -359,7 +359,7 @@ async def main_phase(client: httpx.AsyncClient) -> None:
               r.status_code == 204 and before == 2 and after == 0 and gone == 404 and trace_gone == 404,
               f"HTTP {r.status_code}, mesaj {before} → {after}, GET sonrası {gone}, iz {trace_gone}")
 
-    # 7. madde için geride bırakılanlar
+    # Left behind for item 7
     remaining = {n: i for n, i in ids.items() if n != "server-maintenance.pdf"}
     chunks = await db_count("SELECT count(*) FROM chunks WHERE document_id = ANY(%s::uuid[])", (list(remaining.values()),))
     STATE.write_text(json.dumps({"documents": remaining, "conversation_id": conversation_id, "chunks": chunks,

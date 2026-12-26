@@ -1,4 +1,4 @@
-"""Kaynak işareti ayıklama ve uyarı üretimi (LLM ve veritabanı gerektirmez)."""
+"""Citation marker extraction and warning generation (needs no LLM or database)."""
 
 from app.rag import generation
 
@@ -53,6 +53,6 @@ def test_warnings_cover_invalid_citations_numbers_and_codes():
 def test_no_answer_detection_needs_phrase_and_no_citation():
     assert generation.looks_like_no_answer("Bu bilgi yüklenen belgelerde bulunmuyor.", [])
     assert generation.looks_like_no_answer("This information is not available in the documents.", [])
-    # Kaynak gösteren cevap "bulunamadı" sayılmaz.
+    # An answer that cites a source does not count as "not found".
     assert not generation.looks_like_no_answer("Garanti kapsamında bulunmuyor [2].", [2])
     assert not generation.looks_like_no_answer("İade süresi 14 gündür.", [])

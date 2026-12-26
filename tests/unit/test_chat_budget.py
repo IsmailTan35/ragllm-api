@@ -1,4 +1,4 @@
-"""Bağlam bütçesi: parçaların ve geçmişin bağlam penceresine sığdırılması; "bulunamadı" kısa yolu."""
+"""Context budget: fitting chunks and history into the context window; the "not found" shortcut."""
 
 from app.rag import generation
 from app.rag.generation import GenerationOptions
@@ -25,7 +25,7 @@ def test_everything_fits_when_budget_is_large():
 
 def test_drops_from_the_tail_in_rank_order():
     hits = [hit(300), hit(300), hit(300), hit(30)]
-    # İki parça sığar (224 token); üçüncü sığmadığı için daha küçük olan dördüncü de alınmaz (numaralar kaymasın).
+    # Two chunks fit (224 tokens); the third does not, so the smaller fourth is skipped too (numbers must not shift).
     kept, info = generation.fit_context(hits, 250)
     assert kept == hits[:2]
     assert info["dropped"] == [3, 4]
@@ -38,7 +38,7 @@ def test_first_hit_is_truncated_when_nothing_fits():
     assert len(kept) == 1 and info["truncated"] == [1] and info["dropped"] == [2]
     assert kept[0]["content"].endswith("…") and len(kept[0]["content"]) < 3000
     assert info["context_tokens"] <= 200
-    # Özgün parça değişmez.
+    # The original chunk is unchanged.
     assert len(hits[0]["content"]) == 3000
 
 
@@ -69,6 +69,6 @@ def test_skip_llm_only_in_skip_mode():
 
 
 def test_threshold_is_ignored_without_vector_scores():
-    # keyword modunda vektör puanı yoktur; yalnızca "hiç parça yok" kuralı işler.
+    # In keyword mode there is no vector score; only the "no chunks at all" rule applies.
     low = GenerationOptions(no_answer_mode="skip", min_vector_score=0.5)
     assert generation.should_skip_llm([hit(10, vector_score=None)], low) is None

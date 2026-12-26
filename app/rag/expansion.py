@@ -1,15 +1,15 @@
-"""Sorgu genişletme aşaması: aramadan önce LLM ile ek sorgular üretir.
+"""Query expansion stage: produces extra queries with the LLM before the search.
 
-- `multi_query`: soru birkaç farklı biçimde yeniden yazılır (biri öteki dilde: belgeler Türkçe ve
-  İngilizce karışık). Her biçim ayrı aranır, listeler RRF ile birleştirilir. Kullanıcının kelimeleri
-  belgedekilerle örtüşmediğinde işe yarar.
-- `hyde` (Hypothetical Document Embeddings): LLM soruya varsayımsal bir cevap yazar; vektör araması
-  bu cevabın embedding'iyle yapılır. Soru ile cevap parçası farklı biçimde yazıldığı için, "cevaba
-  benzeyen metin" çoğu zaman gerçek cevaba sorudan daha yakındır. Uydurma ayrıntılar anahtar kelime
-  aramasını bozacağı için anahtar kelime tarafı özgün soruyla çalışır.
+- `multi_query`: the question is rewritten in several different ways (one in the other language: the
+  documents are a mix of Turkish and English). Each variant is searched separately and the lists are
+  merged with RRF. Useful when the user's words do not overlap with the ones in the document.
+- `hyde` (Hypothetical Document Embeddings): the LLM writes a hypothetical answer to the question; the
+  vector search runs with the embedding of that answer. Because a question and an answer chunk are
+  written differently, "text that looks like the answer" is often closer to the real answer than the
+  question is. Made-up details would hurt the keyword search, so the keyword side uses the original question.
 
-Üretilen sorgular ize `extra["expansion"]`, süre `expand_ms` olarak yazılır. LLM hata verirse arama
-özgün soruyla devam eder.
+The generated queries are written to the trace as `extra["expansion"]`, the duration as `expand_ms`. If
+the LLM fails, the search continues with the original question.
 """
 
 import logging
@@ -27,12 +27,13 @@ log = logging.getLogger(__name__)
 ExpansionMode = Literal["none", "multi_query", "hyde"]
 MODES: tuple[str, ...] = get_args(ExpansionMode)
 
-# multi_query'de üretilen ek sorgu sayısı (RagOptions.expansion_queries varsayılanı).
+# Number of extra queries produced in multi_query (default of RagOptions.expansion_queries).
 QUERIES = 3
-# multi_query'de LLM'in ürettiği her sorgunun, özgün soruya göre ağırlığı.
+# In multi_query, the weight of each LLM-generated query relative to the original question.
 VARIANT_WEIGHT = 1.0
-# HyDE'de özgün sorunun embedding'i de aransın mı? Açıkken iki vektör listesi birleştirilir;
-# varsayımsal cevap konudan saparsa özgün soru sonucu korur (ölçüm: docs/retrieval-experiments.md).
+# In HyDE, should the embedding of the original question be searched too? When on, the two vector lists are
+# merged; if the hypothetical answer drifts off topic, the original question protects the result
+# (measurement: docs/retrieval-experiments.md).
 HYDE_KEEP_ORIGINAL = True
 MAX_QUERY_CHARS = 400
 MAX_HYDE_CHARS = 1200
@@ -61,22 +62,22 @@ _QUOTES = "\"'“”‘’«»`"
 
 
 def _key(text: str) -> str:
-    """Yinelenenleri bulmak için karşılaştırma anahtarı (Türkçe İ/i farkı ve sondaki noktalama yok sayılır)."""
+    """Comparison key for finding duplicates (the Turkish İ/i difference and trailing punctuation are ignored)."""
     return text.replace("İ", "i").casefold().replace("\u0307", "").strip(" .?!")
 
 
 def parse_queries(text: str, original: str, limit: int) -> list[str]:
-    """LLM çıktısından sorguları ayıklar: madde işaretleri ve tırnaklar atılır, yinelenenler ve özgün soru elenir."""
+    """Extracts the queries from the LLM output: drops bullets and quotes, removes duplicates and the original."""
     seen = {_key(original)}
     out: list[str] = []
     for line in text.splitlines():
-        # "* Sorgu 4: ..." gibi iç içe önekler için tekrar tekrar uygula.
+        # Apply repeatedly for nested prefixes such as "* Sorgu 4: ...".
         while (stripped := _LIST_PREFIX.sub("", line)) != line:
             line = stripped
         line = line.strip().strip(_QUOTES).strip()
         if len(line) < 3 or len(line) > MAX_QUERY_CHARS:
             continue
-        # "İşte sorgular:" gibi giriş satırlarını atla.
+        # Skip intro lines such as "İşte sorgular:".
         if line.endswith(":"):
             continue
         key = _key(line)
@@ -90,12 +91,12 @@ def parse_queries(text: str, original: str, limit: int) -> list[str]:
 
 
 def clean_hypothetical(text: str) -> str:
-    """HyDE çıktısını tek paragrafa indirir ve uzunluğunu sınırlar."""
+    """Collapses the HyDE output into a single paragraph and limits its length."""
     return " ".join(text.split()).strip(_QUOTES)[:MAX_HYDE_CHARS].strip()
 
 
 async def expand_query(ctx: "RagContext") -> None:
-    """Aşama: `options.query_expansion` kapalı değilse `ctx.queries` listesini genişletir."""
+    """Stage: expands the `ctx.queries` list unless `options.query_expansion` is off."""
     mode = ctx.options.query_expansion
     ctx.queries = [SearchQuery(ctx.query)]
     if mode == "none":
@@ -120,7 +121,7 @@ async def expand_query(ctx: "RagContext") -> None:
                     ctx.queries[0].vector = HYDE_KEEP_ORIGINAL
                     ctx.queries.append(SearchQuery(hypothetical, kind="hyde", keyword=False))
         except ollama.OllamaError as exc:
-            # Genişletme isteğe bağlıdır: özgün soruyla devam et.
+            # Expansion is optional: continue with the original question.
             log.warning("Sorgu genişletilemedi, özgün soru kullanılıyor: %s", exc)
             report["error"] = str(exc)
     report["queries"] = [{"kind": q.kind, "text": q.text} for q in ctx.queries if q.kind != "original"]

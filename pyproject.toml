@@ -3,13 +3,13 @@ target-version = "py312"
 line-length = 120
 
 [tool.ruff.lint]
-# E/W: biçim, F: pyflakes, I: import sırası, B: bugbear, UP: güncel sözdizimi, BLE: kör except.
+# E/W: style, F: pyflakes, I: import order, B: bugbear, UP: modern syntax, BLE: blind except.
 select = ["E", "W", "F", "I", "B", "UP", "BLE"]
-# B008: FastAPI'de varsayılan değer olarak File(...), Query(...) çağırmak olağandır.
+# B008: calling File(...), Query(...) as a default value is normal in FastAPI.
 ignore = ["B008"]
 
 [tool.ruff.lint.per-file-ignores]
-# Smoke testi tek dosyalık bir betiktir; uzun kontrol satırları bilerek bölünmedi.
+# The smoke test is a single-file script; its long check lines were left unwrapped on purpose.
 "tests/smoke.py" = ["E501"]
 "tests/make_fixtures.py" = ["E501"]
 

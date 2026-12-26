@@ -1,10 +1,10 @@
-"""Uygulamayı kurar. Uç noktalar burada değil, `app/routers/` altındadır.
+"""Builds the application. The endpoints are not here; they live under `app/routers/`.
 
-`app/routers/` içindeki her modül (adı `_` ile başlamayanlar) kendiliğinden yüklenir:
-- `router`: bir `fastapi.APIRouter`; uygulamaya eklenir.
-- `startup()` / `shutdown()` (isteğe bağlı, async): açılışta ve kapanışta çağrılır.
-Bir modül içe aktarılamazsa ya da `startup` hata verirse hata loglanır, diğerleri çalışmaya devam eder;
-sorunlu modüller `GET /api/health` cevabındaki `router_errors` alanında görünür.
+Every module in `app/routers/` (those whose name does not start with `_`) is loaded automatically:
+- `router`: a `fastapi.APIRouter`; it is added to the application.
+- `startup()` / `shutdown()` (optional, async): called at startup and at shutdown.
+If a module cannot be imported or its `startup` fails, the error is logged and the others keep working;
+the broken modules show up in the `router_errors` field of the `GET /api/health` response.
 """
 
 import importlib
@@ -27,9 +27,9 @@ ROUTERS_PACKAGE = "app.routers"
 
 
 def load_router_modules(package_name: str = ROUTERS_PACKAGE) -> tuple[list[ModuleType], dict[str, str]]:
-    """Paketteki router modüllerini ada göre sırayla içe aktarır.
+    """Imports the router modules in the package in name order.
 
-    (yüklenen modüller, {modül adı: hata metni}) döndürür. `router` tanımlamayan modül de hata sayılır.
+    Returns (loaded modules, {module name: error text}). A module that defines no `router` is an error too.
     """
     package = importlib.import_module(package_name)
     modules: list[ModuleType] = []
@@ -39,7 +39,7 @@ def load_router_modules(package_name: str = ROUTERS_PACKAGE) -> tuple[list[Modul
             continue
         try:
             module = importlib.import_module(f"{package_name}.{info.name}")
-        except Exception as exc:  # noqa: BLE001 - yarım yazılmış bir modül tüm API'yi düşürmesin
+        except Exception as exc:  # noqa: BLE001 - a half-written module must not take down the whole API
             log.exception("Router yüklenemedi: %s", info.name)
             errors[info.name] = f"{type(exc).__name__}: {exc}"
             continue
@@ -59,7 +59,7 @@ async def _call_hooks(modules: list[ModuleType], hook: str, errors: dict[str, st
         name = module.__name__.rsplit(".", 1)[-1]
         try:
             await func()
-        except Exception as exc:  # noqa: BLE001 - bir modülün açılış hatası diğerlerini durdurmasın
+        except Exception as exc:  # noqa: BLE001 - one module's startup error must not stop the others
             log.exception("%s.%s() hata verdi", name, hook)
             errors[name] = f"{hook}: {type(exc).__name__}: {exc}"
 

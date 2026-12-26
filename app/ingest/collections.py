@@ -1,9 +1,9 @@
-"""Koleksiyonlar: belgeleri adlandırılmış gruplara ayırır. Bir belge tek bir koleksiyondadır.
+"""Collections: split documents into named groups. A document is in exactly one collection.
 
-Varsayılan koleksiyonun kimliği sabittir (`DEFAULT_COLLECTION_ID`); koleksiyon seçilmeden yüklenen ve
-dalga 0'dan kalan belgeler oradadır. Varsayılan koleksiyon yeniden adlandırılabilir ama silinemez.
+The default collection has a fixed id (`DEFAULT_COLLECTION_ID`); documents uploaded without choosing a
+collection and those left from wave 0 live there. The default collection can be renamed but not deleted.
 
-Diğer modüller için: `document_ids_for_collection` (arama filtresi `RagOptions.document_ids` ile kullanılır).
+For other modules: `document_ids_for_collection` (used with the search filter `RagOptions.document_ids`).
 """
 
 from pathlib import Path
@@ -26,7 +26,7 @@ FROM collections c
 
 
 class CollectionError(ValueError):
-    """`status`: uç noktanın döndüreceği HTTP kodu."""
+    """`status`: the HTTP code the endpoint will return."""
 
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
@@ -43,12 +43,13 @@ def _clean_name(name: str) -> str:
 
 
 async def document_ids_for_collection(collection_id: UUID | str, *, ready_only: bool = False) -> list[UUID]:
-    """Koleksiyondaki belgelerin kimlikleri (yeniden eskiye).
+    """Ids of the documents in the collection (newest first).
 
-    Sonuç doğrudan `RagOptions.document_ids` olarak verilebilir. Koleksiyon boşsa ya da yoksa boş liste döner;
-    arama tarafında boş liste "sonuç yok" demektir (None "tüm belgeler" demektir), yani olmayan bir koleksiyon
-    yanlışlıkla tüm belgelerde aramaya dönüşmez. Var olup olmadığını ayırt etmek için `get_collection` kullanın.
-    `ready_only`: yalnızca işlenmesi bitmiş belgeler.
+    The result can be passed directly as `RagOptions.document_ids`. If the collection is empty or missing, an
+    empty list is returned; on the search side an empty list means "no results" (None means "all documents"),
+    so a missing collection does not accidentally turn into a search over all documents. Use `get_collection`
+    to tell whether it exists.
+    `ready_only`: only documents whose processing has finished.
     """
     sql = "SELECT id FROM documents WHERE collection_id = %s"
     if ready_only:
@@ -58,7 +59,7 @@ async def document_ids_for_collection(collection_id: UUID | str, *, ready_only: 
 
 
 async def list_collections() -> list[dict]:
-    """Önce varsayılan, sonra ada göre."""
+    """Default first, then by name."""
     return await db.fetch_all(_SELECT + " ORDER BY c.is_default DESC, lower(c.name)")
 
 
@@ -99,7 +100,7 @@ async def update_collection(collection_id: UUID, name: str | None = None, descri
 
 
 async def move_documents(collection_id: UUID, document_ids: list[UUID]) -> dict:
-    """Belgeleri koleksiyona taşır. Bulunamayan kimlikler `missing` içinde döner; taşıma yine yapılır."""
+    """Moves documents into the collection. Ids not found are returned in `missing`; the move still happens."""
     await require_collection(collection_id)
     rows = await db.fetch_all(
         "UPDATE documents SET collection_id = %s, updated_at = now() WHERE id = ANY(%s) RETURNING id",
@@ -110,10 +111,10 @@ async def move_documents(collection_id: UUID, document_ids: list[UUID]) -> dict:
 
 
 async def delete_collection(collection_id: UUID, documents: str | None, target_id: UUID | None = None) -> dict:
-    """Koleksiyonu siler. İçinde belge varsa ne olacağı açıkça seçilmelidir:
+    """Deletes the collection. If it contains documents, what happens to them must be chosen explicitly:
 
-    - `documents="move"`: belgeler `target_id` koleksiyonuna (verilmezse varsayılana) taşınır.
-    - `documents="delete"`: belgeler, parçaları ve yüklenmiş dosyalarıyla birlikte silinir.
+    - `documents="move"`: the documents are moved to the `target_id` collection (the default if not given).
+    - `documents="delete"`: the documents are deleted together with their chunks and uploaded files.
     """
     collection = await require_collection(collection_id)
     if collection["is_default"]:
@@ -145,7 +146,7 @@ async def delete_collection(collection_id: UUID, documents: str | None, target_i
                 paths = [row["stored_path"] for row in removed]
                 deleted = len(removed)
             else:
-                # Seçim yapılmadıysa koleksiyon boştur; yine de araya giren bir yükleme olursa belge kaybolmasın.
+                # With no choice made the collection is empty; still, a concurrent upload must not lose a document.
                 cur = await conn.execute(
                     "UPDATE documents SET collection_id = %s, updated_at = now() WHERE collection_id = %s",
                     (target_id, collection_id),

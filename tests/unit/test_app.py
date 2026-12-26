@@ -1,4 +1,4 @@
-"""Uygulama kurulumu: router'ların kendiliğinden yüklenmesi ve bozuk modüle dayanıklılık."""
+"""Application setup: automatic loading of routers and resilience to a broken module."""
 
 import json
 import sys
@@ -13,7 +13,7 @@ from app.routers import chat
 
 @pytest.fixture
 def router_package(tmp_path, monkeypatch):
-    """Geçici bir router paketi kurar; (paket adı, klasör) döndürür."""
+    """Sets up a temporary router package; returns (package name, folder)."""
     name = f"fake_routers_{uuid4().hex[:8]}"
     package = tmp_path / name
     package.mkdir()
@@ -50,7 +50,7 @@ def test_broken_modules_are_logged_and_skipped(router_package, caplog):
     with caplog.at_level("ERROR"):
         modules, errors = main.load_router_modules(name)
 
-    # Bozuk modüllerden sonra gelenler de yüklenir.
+    # Those that come after broken modules are loaded too.
     assert [m.__name__.rsplit(".", 1)[-1] for m in modules] == ["good", "zz_last"]
     assert set(errors) == {"half_written", "bad_import", "raises", "no_router"}
     assert errors["half_written"].startswith("SyntaxError")

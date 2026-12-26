@@ -1,12 +1,12 @@
-"""Değerlendirme çalıştırıcısı: bir soruyu hatta verir, ölçer; bir çalıştırmayı arka planda yürütür.
+"""Evaluation runner: feeds a question to the pipeline and measures it; executes a run in the background.
 
-- `evaluate_case`: tek soru → arama (+ istenirse cevap, kurala dayalı kontroller ve hakem) → sonuç sözlüğü.
-- `run_cases`: soru listesi üzerinde sırayla çalışır (API ve `scripts/eval.py` ortak kullanır).
-- `execute_run`: veritabanındaki bir çalıştırmayı yürütür; ilerleme ve sonuçlar her sorudan sonra yazılır.
-- `manager`: API sürecindeki tek işçili kuyruk. GPU ortak olduğu için çalıştırmalar sırayla işlenir.
+- `evaluate_case`: one question → search (+ optionally answer, rule-based checks and judge) → result dict.
+- `run_cases`: works through a list of questions in order (shared by the API and `scripts/eval.py`).
+- `execute_run`: executes a run from the database; progress and results are written after every question.
+- `manager`: single-worker queue in the API process. The GPU is shared, so runs are processed one at a time.
 
-Hat, sohbetle aynı giriş noktalarından çağrılır (`pipeline.search`, `pipeline.answer`); arama hattına
-eklenen her aşama ve `RagOptions` alanı burada kendiliğinden ölçülür.
+The pipeline is called through the same entry points as chat (`pipeline.search`, `pipeline.answer`); every
+stage and `RagOptions` field added to the search pipeline is measured here automatically.
 """
 
 import asyncio
@@ -30,20 +30,20 @@ _HIT_SCALARS = (str, int, float, bool, type(None))
 
 @dataclass
 class RunConfig:
-    """Bir çalıştırmanın hat dışı ayarları (hat ayarları `RagOptions` içindedir)."""
+    """Non-pipeline settings of a run (the pipeline settings are in `RagOptions`)."""
 
-    # False: yalnızca arama (LLM çağrılmaz). True: cevap üretilir ve cevap kalitesi ölçülür.
+    # False: search only (the LLM is not called). True: an answer is generated and answer quality is measured.
     with_answers: bool = False
-    # Cevap üretildiğinde LLM hakemi de çalışsın mı? (Kurala dayalı kontroller her zaman çalışır.)
+    # Should the LLM judge run too when an answer is generated? (The rule-based checks always run.)
     judge: bool = True
-    # Hakem modeli; None ise LLM_MODEL.
+    # Judge model; if None, LLM_MODEL.
     judge_model: str | None = None
-    # Yalnızca ilk N soru.
+    # Only the first N questions.
     limit: int | None = None
-    # Yalnızca bu türlerdeki sorular.
+    # Only questions of these types.
     question_types: list[str] | None = None
-    # True: arama, veri kümesinin beklenen belgeleriyle sınırlanır (RagOptions.document_ids doldurulur).
-    # Ortak veritabanında başka belgeler varken ölçümün karşılaştırılabilir kalması için.
+    # True: the search is limited to the dataset's expected documents (RagOptions.document_ids is filled in).
+    # Keeps the measurement comparable when the shared database holds other documents.
     scope_to_dataset: bool = False
 
     def to_dict(self) -> dict:
@@ -72,9 +72,10 @@ def select_cases(cases: list[dict], config: RunConfig) -> list[dict]:
 async def scope_options(
     options: pipeline.RagOptions, cases: list[dict], config: RunConfig
 ) -> pipeline.RagOptions:
-    """`scope_to_dataset` açıksa aramayı veri kümesindeki beklenen belgelerle sınırlar.
+    """If `scope_to_dataset` is on, limits the search to the expected documents in the dataset.
 
-    İstekte `document_ids` zaten verilmişse dokunmaz. Beklenen belgelerden hiçbiri yüklü değilse ValueError.
+    Leaves it alone if the request already has `document_ids`. ValueError if none of the expected documents
+    is uploaded.
     """
     if not config.scope_to_dataset or options.document_ids is not None:
         return options
@@ -96,7 +97,7 @@ def model_names(options: pipeline.RagOptions, config: RunConfig) -> dict:
 
 
 def compact_hits(hits: list[dict]) -> list[dict]:
-    """Parçaları saklanacak biçime indirger: metin ve tüm sayısal/metin alanlar (yeni aşamaların ekledikleri dahil)."""
+    """Reduces the chunks to the stored form: text and all numeric/text fields (including those new stages add)."""
     out = []
     for n, hit in enumerate(hits, start=1):
         item: dict[str, Any] = {"n": n, "chunk_id": hit.get("id")}
@@ -130,7 +131,7 @@ def question_snapshot(case: dict) -> dict:
 async def _judge(case: dict, answer: str, hits: list[dict], config: RunConfig, timings: dict) -> dict:
     out: dict[str, Any] = {}
     answerable = bool(case.get("answerable", True))
-    # Referans cevap yoksa doğruluk hakeme sorulamaz.
+    # Without a reference answer the judge cannot be asked about correctness.
     if case.get("expected_answer") or not answerable:
         try:
             result = await judge.judge_correctness(
@@ -143,7 +144,7 @@ async def _judge(case: dict, answer: str, hits: list[dict], config: RunConfig, t
             out["correctness"] = {"verdict": None, "reason": f"hata: {exc}"[:300]}
 
     if scoring.is_pure_abstention(answer):
-        # Yalnızca "belgelerde yok" diyen cevap tanım gereği sadıktır; küçük hakem burada uyduruyor.
+        # An answer that only says "not in the documents" is faithful by definition; the small judge errs here.
         out["faithfulness"] = {"verdict": "faithful", "reason": "kural: yalnızca çekimser cevap", "by_rule": True}
         return out
     try:
@@ -160,7 +161,7 @@ async def _judge(case: dict, answer: str, hits: list[dict], config: RunConfig, t
 
 
 async def evaluate_case(case: dict, options: pipeline.RagOptions, config: RunConfig) -> dict:
-    """Bir soruyu çalıştırır ve sonuç sözlüğünü döndürür. Hata fırlatmaz (iptal dışında); hata `error` alanındadır."""
+    """Runs one question and returns the result dict. Does not raise (except on cancel); the error is in `error`."""
     error: str | None = None
     hits: list[dict] = []
     answer: str | None = None
@@ -182,7 +183,7 @@ async def evaluate_case(case: dict, options: pipeline.RagOptions, config: RunCon
         extra = dict(ctx.trace.extra)
     except asyncio.CancelledError:
         raise
-    except Exception as exc:  # noqa: BLE001 - tek sorunun hatası çalıştırmayı durdurmasın; sonuca yazılır
+    except Exception as exc:  # noqa: BLE001 - one question's error must not stop the run; it is written to the result
         log.warning("Soru çalıştırılamadı: %s", exc, exc_info=True)
         error = f"{type(exc).__name__}: {exc}"
     timings.setdefault("total_ms", round((time.perf_counter() - started) * 1000, 1))
@@ -220,7 +221,7 @@ async def run_cases(
     on_result: Callable[[dict], Awaitable[None]] | None = None,
     should_stop: Callable[[], Awaitable[bool]] | None = None,
 ) -> tuple[list[dict], bool]:
-    """Soruları sırayla çalıştırır. (sonuçlar, tamamlandı mı) döndürür; `should_stop` True derse erken biter."""
+    """Runs the questions in order. Returns (results, whether it completed); ends early if `should_stop` says True."""
     results: list[dict] = []
     for case in cases:
         if should_stop is not None and await should_stop():
@@ -236,17 +237,17 @@ def summarize(results: list[dict], options: pipeline.RagOptions) -> dict:
     return metrics.aggregate(results, options.top_k or settings.top_k)
 
 
-# ---------------------------------------------------------------- kayıtlı çalıştırmalar
+# ---------------------------------------------------------------- saved runs
 
 
 async def execute_run(run_id: UUID, worker: str) -> None:
-    """Veritabanındaki çalıştırmayı yürütür. Yarım kalmış bir çalıştırmada yazılmış soruları atlar (sürdürür)."""
+    """Executes the run from the database. In an interrupted run it skips the questions already written (resumes)."""
     run = await store.get_run(run_id)
     if run is None or run["status"] not in store.ACTIVE:
         return
     try:
         options = pipeline.RagOptions(**run["options"])
-    except ValueError as exc:  # kayıt ile çalıştırma arasında RagOptions şeması değişmiş olabilir
+    except ValueError as exc:  # the RagOptions schema may have changed between saving and running
         await store.finish_run(run_id, "failed", None, None, f"Kayıtlı seçenekler artık geçerli değil: {exc}"[:2000])
         return
     config = RunConfig.from_dict(run["config"])
@@ -258,7 +259,7 @@ async def execute_run(run_id: UUID, worker: str) -> None:
         if not cases:
             raise RuntimeError("Seçime uyan soru yok")
         if not await store.start_run(run_id, len(cases), worker):
-            return  # bu arada iptal edilmiş
+            return  # cancelled in the meantime
         results = await store.get_results(run_id)
         done = {r["position"] for r in results}
 
@@ -279,13 +280,13 @@ async def execute_run(run_id: UUID, worker: str) -> None:
         else:
             await _finish(run_id, "completed", results, options)
     except asyncio.CancelledError:
-        # Görev iptal edildi: istenmiş iptalse `cancelled` yaz; süreç kapanıyorsa durum `running` kalır
-        # ve bir sonraki açılışta kaldığı yerden sürer (bkz. Manager.start).
+        # The task was cancelled: if the cancel was requested, write `cancelled`; if the process is shutting
+        # down, the status stays `running` and it resumes where it left off at the next start (see Manager.start).
         if await asyncio.shield(store.cancel_requested(run_id)):
             results = await asyncio.shield(store.get_results(run_id))
             await asyncio.shield(_finish(run_id, "cancelled", results, options))
         raise
-    except Exception as exc:  # noqa: BLE001 - arka plan görevi; hata çalıştırma kaydına yazılır
+    except Exception as exc:  # noqa: BLE001 - background task; the error is written to the run record
         log.exception("Değerlendirme çalıştırması başarısız: %s", run_id)
         await _finish(run_id, "failed", results, options, f"{type(exc).__name__}: {exc}"[:2000])
 
@@ -299,7 +300,7 @@ async def _finish(
 
 
 class Manager:
-    """API sürecindeki çalıştırma kuyruğu: tek işçi, sırayla."""
+    """Run queue in the API process: single worker, one at a time."""
 
     def __init__(self) -> None:
         self.worker = worker_id("api")
@@ -309,7 +310,7 @@ class Manager:
         self.current_run: UUID | None = None
 
     async def start(self) -> None:
-        """İşçiyi başlatır; bu sürecin (yeniden başlatma öncesinden) yarım kalan çalıştırmalarını kuyruğa alır."""
+        """Starts the worker; enqueues this process's unfinished runs (from before the restart)."""
         await store.fail_stale_runs()
         for run in await store.unfinished_runs(self.worker):
             self._queue.put_nowait(run["id"])
@@ -323,7 +324,7 @@ class Manager:
             if task is not None:
                 try:
                     await task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001 - kapanışta hata yutulur
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001 - errors are swallowed at shutdown
                     pass
         self._task = self._current = None
 
@@ -331,7 +332,7 @@ class Manager:
         self._queue.put_nowait(run_id)
 
     def cancel_current(self, run_id: UUID) -> None:
-        """Şu an bu süreçte çalışan çalıştırmayı (süren LLM çağrısını beklemeden) keser."""
+        """Interrupts the run currently executing in this process (without waiting for the ongoing LLM call)."""
         if self.current_run == run_id and self._current is not None:
             self._current.cancel()
 
@@ -344,8 +345,8 @@ class Manager:
                 await self._current
             except asyncio.CancelledError:
                 if not self._current.cancelled():
-                    raise  # işçinin kendisi iptal edildi (kapanış)
-            except Exception:  # noqa: BLE001 - execute_run hataları kendisi yazar; işçi yaşamaya devam eder
+                    raise  # the worker itself was cancelled (shutdown)
+            except Exception:  # noqa: BLE001 - execute_run records errors itself; the worker stays alive
                 log.exception("Değerlendirme işçisi beklenmeyen hata aldı")
             finally:
                 self.current_run = None

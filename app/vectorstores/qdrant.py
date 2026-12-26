@@ -1,9 +1,9 @@
-"""Qdrant deposu (REST API, ek bağımlılık gerektirmez).
+"""Qdrant store (REST API, needs no extra dependency).
 
-Koleksiyonda her nokta bir parçadır: nokta kimliği `chunks.id`, `dense` adlı vektör embedding'dir,
-`sparse` adlı seyrek vektör BM25 terim ağırlıklarıdır, payload'da yalnızca `document_id` tutulur
-(belge filtresi için). Metin Qdrant'a yazılmaz; PostgreSQL'den okunur.
-İndeks, `app.vectorstores.sync` tarafından PostgreSQL ile eşit tutulur.
+Each point in the collection is a chunk: the point id is `chunks.id`, the vector named `dense` is the embedding,
+the sparse vector named `sparse` holds the BM25 term weights, and the payload keeps only `document_id`
+(for the document filter). The text is not written to Qdrant; it is read from PostgreSQL.
+The index is kept in sync with PostgreSQL by `app.vectorstores.sync`.
 """
 
 from collections.abc import Sequence
@@ -20,8 +20,8 @@ SPARSE = "sparse"
 UPSERT_BATCH = 64
 SCROLL_PAGE = 2000
 
-# Sıkıştırma istenmez: Qdrant gzip'li cevabı iki parçada yazıyor ve TCP gecikmeli onay (delayed ACK) yüzünden
-# her istek yaklaşık 40 ms bekliyordu (30 sonuçluk aramada p50 44 ms → 2 ms; yerel ağda sıkıştırmanın kazancı yok).
+# No compression is requested: Qdrant writes a gzipped response in two pieces and, because of TCP delayed ACK,
+# every request waited about 40 ms (p50 44 ms → 2 ms on a 30-result search; compression gains nothing on a LAN).
 client = httpx.AsyncClient(
     base_url=settings.qdrant_url,
     timeout=httpx.Timeout(30, connect=2),
@@ -30,7 +30,7 @@ client = httpx.AsyncClient(
 
 
 def collection_config(dim: int, m: int, ef_construct: int) -> dict:
-    """Koleksiyon tanımı: kosinüs uzaklıklı yoğun vektör + IDF'li seyrek vektör."""
+    """Collection definition: dense vector with cosine distance + sparse vector with IDF."""
     return {
         "vectors": {
             DENSE: {"size": dim, "distance": "Cosine", "hnsw_config": {"m": m, "ef_construct": ef_construct}}
@@ -83,7 +83,7 @@ def build_hybrid_query(
     document_ids: Sequence[UUID] | None,
     ef_search: int | None,
 ) -> dict:
-    """Qdrant'ın kendi hibriti: iki ön arama (yoğun, seyrek) ve sunucu tarafında RRF."""
+    """Qdrant's native hybrid: two prefetches (dense, sparse) and RRF on the server side."""
     dense = build_dense_query(embedding, limit, document_ids, ef_search)
     lexical = build_sparse_query(sparse, limit, document_ids)
     for prefetch in (dense, lexical):
@@ -117,7 +117,7 @@ class QdrantStore(VectorStore):
             raise VectorStoreError(f"Qdrant {r.status_code}: {str(detail)[:500]}")
         return r.json().get("result")
 
-    # ------------------------------------------------------------ arama
+    # ------------------------------------------------------------ search
 
     async def search(
         self,
@@ -139,7 +139,7 @@ class QdrantStore(VectorStore):
         document_ids: Sequence[UUID] | None = None,
         ef_search: int | None = None,
     ) -> NativeHybridResult:
-        # Tek istekte üç sorgu: birleşik sonuç ve (sıraları gösterebilmek için) iki ayrı liste.
+        # Three queries in one request: the fused result and (to be able to show the ranks) two separate lists.
         searches = [
             build_hybrid_query(embedding, sparse, limit, document_ids, ef_search),
             build_dense_query(embedding, limit, document_ids, ef_search),
@@ -150,10 +150,10 @@ class QdrantStore(VectorStore):
         )
         return NativeHybridResult(_points(fused), _points(dense), _points(lexical))
 
-    # ------------------------------------------------------------ yönetim (eşitleme kullanır)
+    # ------------------------------------------------------------ management (used by sync)
 
     async def collection_info(self) -> dict | None:
-        """Koleksiyon bilgisi; koleksiyon yoksa None."""
+        """Collection info; None if the collection does not exist."""
         try:
             return await self._request("GET", f"/collections/{self.collection}")
         except VectorStoreError as exc:
@@ -162,7 +162,7 @@ class QdrantStore(VectorStore):
             raise
 
     async def ensure_collection(self) -> bool:
-        """Koleksiyon yoksa kurar; kurduysa True döner."""
+        """Creates the collection if it does not exist; returns True if it created it."""
         if await self.collection_info() is not None:
             return False
         config = collection_config(settings.embed_dim, settings.qdrant_hnsw_m, settings.qdrant_hnsw_ef_construct)
@@ -236,9 +236,9 @@ class QdrantStore(VectorStore):
                 "distance": str(dense.get("distance", "")).lower(),
                 "m": hnsw.get("m"),
                 "ef_construction": hnsw.get("ef_construct"),
-                # Sorguda `ef_search` verilmezse Qdrant ef_construct değerini kullanır.
+                # If the query gives no `ef_search`, Qdrant uses the ef_construct value.
                 "ef_search": None,
-                # Bu eşiğin altındaki segmentlerde HNSW kurulmaz, tam tarama yapılır.
+                # For segments below this threshold no HNSW is built; a full scan is done.
                 "full_scan_threshold_kb": hnsw.get("full_scan_threshold"),
                 "indexed_vectors_count": info.get("indexed_vectors_count"),
                 "segments_count": info.get("segments_count"),

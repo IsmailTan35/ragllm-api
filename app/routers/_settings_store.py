@@ -1,14 +1,14 @@
-"""Çalışma zamanı ayarları: veritabanındaki `app_settings` tablosu, katmanların birleştirilmesi ve ayar şeması.
+"""Runtime settings: the `app_settings` table in the database, merging of the layers and the settings schema.
 
-Üç bölüm vardır; her biri bir pydantic modelidir ve veritabanında yalnızca varsayılandan farklı alanları saklanır:
-- `rag`: `RagOptions` varsayılanları (arama çalışanının eklediği alanlar kendiliğinden görünür).
-- `generation`: `GenerationOptions` (istem şablonu, bağlam bütçesi, denetimler).
-- `server`: süreç genelindeki ayarlar (eşzamanlı üretim sınırı, zaman aşımı); istekle değiştirilemez.
+There are three sections; each is a pydantic model and only its fields that differ from the default are stored:
+- `rag`: the `RagOptions` defaults (fields added by the retrieval worker show up automatically).
+- `generation`: `GenerationOptions` (prompt template, context budget, checks).
+- `server`: process-wide settings (concurrent generation limit, timeout); cannot be changed per request.
 
-Bir istekte geçerli değer şu sırayla belirlenir (sonraki öncekini ezer):
-model varsayılanı → `.env` (TOP_K, LLM_MODEL, LLM_NUM_CTX) → veritabanı ayarı → sohbetin kalıcı seçenekleri → istek.
+The effective value for a request is determined in this order (later overrides earlier):
+model default → `.env` (TOP_K, LLM_MODEL, LLM_NUM_CTX) → database setting → the conversation's saved options → request.
 
-Adı `_` ile başladığı için router olarak yüklenmez; `settings.py`, `chat.py` ve diğerleri buradan okur.
+It is not loaded as a router because its name starts with `_`; `settings.py`, `chat.py` and others read from here.
 """
 
 import inspect
@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 
 
 class ServerSettings(BaseModel):
-    """Süreç genelindeki ayarlar. İstek ya da sohbet bazında değiştirilemez."""
+    """Process-wide settings. Cannot be changed per request or per conversation."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -54,9 +54,9 @@ class ServerSettings(BaseModel):
 SECTIONS: dict[str, type[BaseModel]] = {"rag": RagOptions, "generation": GenerationOptions, "server": ServerSettings}
 SECTION_TITLES = {"rag": "Arama", "generation": "Cevap üretimi", "server": "Sunucu"}
 
-# RagOptions arama çalışanının dosyasındadır ve alanlarında açıklama yoktur; bilinen alanlar için
-# açıklama burada tutulur. Alanın kendi `description` değeri varsa o kullanılır; bilinmeyen alan boş
-# açıklamayla görünür.
+# RagOptions lives in the retrieval worker's file and its fields have no description; descriptions for
+# the known fields are kept here. If a field has its own `description` that one is used; an unknown
+# field shows up with an empty description.
 RAG_DESCRIPTIONS = {
     "mode": "Arama modu: hybrid (vektör + anahtar kelime, RRF), vector ya da keyword.",
     "top_k": "Modele verilen parça sayısı. Boşsa TOP_K ortam değişkeni.",
@@ -67,7 +67,7 @@ RAG_DESCRIPTIONS = {
     "rerank": "Arama sonuçlarını cross-encoder ile yeniden sırala.",
     "query_expansion": "Sorgu genişletme yöntemi.",
 }
-# Arayüzün özel bileşen kullanması gereken alanlar.
+# Fields for which the UI must use a special widget.
 WIDGETS = {
     ("rag", "model"): "model",
     ("rag", "document_ids"): "documents",
@@ -77,7 +77,7 @@ WIDGETS = {
 
 
 def env_defaults(section: str) -> dict[str, Any]:
-    """Model varsayılanının üstüne gelen `.env` değerleri."""
+    """The `.env` values layered on top of the model default."""
     if section == "rag":
         return {"top_k": env.top_k, "model": env.llm_model}
     if section == "generation":
@@ -86,7 +86,7 @@ def env_defaults(section: str) -> dict[str, Any]:
 
 
 def clean_layer(model: type[BaseModel], data: dict[str, Any] | None) -> dict[str, Any]:
-    """Bir katmandan modelin tanımadığı ya da geçersiz alanları atar (eski kayıtlar isteği bozmasın)."""
+    """Drops fields the model does not know or that are invalid from a layer (so old records cannot break a request)."""
     layer = {k: v for k, v in (data or {}).items() if k in model.model_fields}
     for _ in range(len(layer) + 1):
         try:
@@ -102,9 +102,9 @@ def clean_layer(model: type[BaseModel], data: dict[str, Any] | None) -> dict[str
 
 
 def merge_layers(model: type[BaseModel], *layers: dict[str, Any] | None) -> BaseModel:
-    """Katmanları sırayla üst üste koyar (sonraki öncekini ezer) ve modeli kurar.
+    """Stacks the layers in order (later overrides earlier) and builds the model.
 
-    Son katman (istek) çağıran tarafından doğrulanmış olmalıdır; öncekiler `clean_layer`'dan geçer.
+    The last layer (the request) must already be validated by the caller; the earlier ones go through `clean_layer`.
     """
     merged: dict[str, Any] = {}
     for index, layer in enumerate(layers):
@@ -115,7 +115,7 @@ def merge_layers(model: type[BaseModel], *layers: dict[str, Any] | None) -> Base
 
 
 def explicit(options: BaseModel | None) -> dict[str, Any]:
-    """İstekte açıkça verilen alanlar (verilmeyenler alt katmandan gelir)."""
+    """Fields given explicitly in the request (the rest come from the lower layer)."""
     return options.model_dump(exclude_unset=True) if options is not None else {}
 
 
@@ -134,10 +134,10 @@ async def save_overrides(section: str, values: dict[str, Any]) -> None:
 
 
 async def collection_document_ids(collection_ids: list[Any], strict: bool = False) -> list[str] | None:
-    """Koleksiyonların belge kimlikleri; belge işleme çalışanının yardımcı fonksiyonu yoksa None.
+    """Document ids of the collections; None if the ingestion worker's helper function is missing.
 
-    `app.ingest.collections.document_ids_for_collection(collection_id)` (eşzamanlı ya da async) beklenir.
-    `strict`: geçersiz kimlikte ValueError fırlatır (kaydederken); değilse o koleksiyon boş sayılır.
+    Expects `app.ingest.collections.document_ids_for_collection(collection_id)` (sync or async).
+    `strict`: raises ValueError on an invalid id (when saving); otherwise that collection counts as empty.
     """
     try:
         from ..ingest import collections as collections_module
@@ -153,7 +153,7 @@ async def collection_document_ids(collection_ids: list[Any], strict: bool = Fals
             if inspect.isawaitable(result):
                 result = await result
         except (ValueError, TypeError) as exc:
-            # Geçersiz kimlik (ör. UUID değil): bu koleksiyon boş sayılır, yani filtre daralır, genişlemez.
+            # Invalid id (e.g. not a UUID): this collection counts as empty, so the filter narrows, never widens.
             if strict:
                 raise ValueError(f"Geçersiz koleksiyon kimliği: {collection_id}") from exc
             log.warning("Geçersiz koleksiyon kimliği yok sayıldı: %r", collection_id)
@@ -167,7 +167,7 @@ class Effective:
     rag: RagOptions
     generation: GenerationOptions
     server: ServerSettings
-    # Sohbetin koleksiyon filtresi çözülemediyse (yardımcı fonksiyon yok) uyarı metni.
+    # Warning text if the conversation's collection filter could not be resolved (no helper function).
     notes: list[str]
 
 
@@ -178,7 +178,7 @@ async def effective(
     base_rag: dict[str, Any] | None = None,
     base_generation: dict[str, Any] | None = None,
 ) -> Effective:
-    """Bir isteğin geçerli seçenekleri. `base_*` (iz yeniden çalıştırma): ayarların yerine kullanılan taban."""
+    """Effective options for a request. `base_*` (trace replay): the base used in place of the settings."""
     overrides = await load_overrides()
     conversation = conversation_options or {}
     notes: list[str] = []
@@ -213,7 +213,7 @@ async def effective(
     return Effective(rag=rag.resolved(), generation=generation, server=server, notes=notes)
 
 
-# ---------------------------------------------------------------- şema
+# ---------------------------------------------------------------- schema
 
 
 def _resolve(node: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
@@ -222,7 +222,7 @@ def _resolve(node: dict[str, Any], defs: dict[str, Any]) -> dict[str, Any]:
 
 
 def describe_fields(section: str, model: type[BaseModel]) -> list[dict[str, Any]]:
-    """Modelin alanlarını arayüz formunun üretebileceği düz bir listeye çevirir (pydantic JSON şemasından)."""
+    """Turns the model's fields into a flat list the UI form can render (from the pydantic JSON schema)."""
     schema = model.model_json_schema()
     defs = schema.get("$defs", {})
     defaults = {**model().model_dump(mode="json"), **env_defaults(section)}
@@ -269,7 +269,7 @@ def describe_schema() -> dict[str, Any]:
             {
                 "name": name,
                 "title": SECTION_TITLES[name],
-                # İstek gövdesinde hangi alanla ezilir (server bölümü ezilemez).
+                # Which request body field overrides it (the server section cannot be overridden).
                 "request_field": {"rag": "options", "generation": "generation"}.get(name),
                 "fields": describe_fields(name, model),
             }

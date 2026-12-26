@@ -1,12 +1,12 @@
-"""Arama alanının uçtan uca kontrolü: çalışan bir backend'e karşı (varsayılan: 8011'deki geliştirme örneği).
+"""End-to-end check of the retrieval area: against a running backend (default: the development instance on 8011).
 
     docker exec -e API_URL=http://localhost:8000 ragllm-dev-retrieval python tests/smoke_retrieval.py
 
-`API_URL`: hedef backend (konteynerin içinden bakıldığı haliyle). Betik kendi küçük belgelerini yükler
-ve sonunda siler; başka veriye dokunmaz. Reranker ve Qdrant isteğe bağlı servislerdir: ayaktaysa
-davranışları, kapalıysa aramanın onlarsız sürdüğü denetlenir (hangisinin denetlendiği çıktıda yazar).
-LLM gerektiren adımlar (sorgu genişletme, sohbet) Ollama'da cevap modeli yoksa KALDI sayılır;
-`SMOKE_SKIP_LLM=1` ile atlanabilir.
+`API_URL`: the target backend (as seen from inside the container). The script uploads its own small documents
+and deletes them at the end; it touches no other data. The reranker and Qdrant are optional services: if up,
+their behavior is checked; if down, that search carries on without them (the output says which was checked).
+Steps that need the LLM (query expansion, chat) count as KALDI (failed) if Ollama has no answer model;
+they can be skipped with `SMOKE_SKIP_LLM=1`.
 """
 
 import asyncio
@@ -23,8 +23,8 @@ SKIP_LLM = os.environ.get("SMOKE_SKIP_LLM", "") not in ("", "0")
 RUN = uuid.uuid4().hex[:8]
 CODE = f"ZQX-{RUN.upper()}"
 
-# İki küçük belge: biri Türkçe (aranan), biri İngilizce (dikkat dağıtıcı). İçerik her çalıştırmada
-# benzersizdir (kopya tespiti olan sürümlerde de yeni belge sayılsın diye).
+# Two small documents: one Turkish (the one searched for), one English (the distractor). The content is unique
+# on every run (so that versions with duplicate detection also treat it as a new document).
 DOC_TR = f"""# Soğuk zincir prosedürü ({RUN})
 
 Aşı ve serum sevkiyatları 2 ile 8 derece arasında taşınır. Sıcaklık kaydedici her 5 dakikada bir ölçüm alır.
@@ -51,7 +51,7 @@ def section(title: str) -> None:
 
 
 def find_document(payload) -> dict | None:
-    """Yükleme cevabındaki belge kaydını bulur (cevap biçimi liste ya da sarmalanmış nesne olabilir)."""
+    """Finds the document record in the upload response (the response may be a list or a wrapped object)."""
     if isinstance(payload, dict):
         if "id" in payload and "filename" in payload:
             return payload
@@ -125,7 +125,7 @@ async def chat(client: httpx.AsyncClient, message: str, options: dict) -> dict:
 
 
 async def wait_synced(client: httpx.AsyncClient, timeout: float = 30) -> dict:
-    """Qdrant eşitlenene kadar bekler; son durum kaydını döndürür."""
+    """Waits until Qdrant is synced; returns the last status record."""
     start = time.monotonic()
     while True:
         stores = (await client.get("/api/vector-stores")).json()["stores"]
@@ -222,7 +222,7 @@ async def run_checks(client: httpx.AsyncClient, documents: dict[str, str], conve
     vector_ids = [h["id"] for h in await search(client, "sevkiyat sıcaklığı", mode="vector", document_ids=own)]
     zero_kw = await search(client, "sevkiyat sıcaklığı", mode="hybrid", keyword_weight=0, document_ids=own)
     check("keyword_weight=0: sıra vektörle aynı", [h["id"] for h in zero_kw] == vector_ids)
-    # CODE kısa bir kod sorgusudur; dalga 0 formülünü görmek için kod artışı kapatılır.
+    # CODE is a short code query; the code boost is turned off to see the wave 0 formula.
     old = await search(client, CODE, rrf_k=60, vector_weight=1, keyword_weight=1, code_boost=False, document_ids=own)
     check("rrf_k=60, 1:1: puan dalga 0 formülüyle aynı", bool(old) and old[0]["vector_rank"] and old[0]["keyword_rank"]
           and abs(old[0]["score"] - (1 / (60 + old[0]["vector_rank"]) + 1 / (60 + old[0]["keyword_rank"]))) < 1e-9)

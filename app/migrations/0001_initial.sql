@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS chunks (
     page        integer,
     content     text NOT NULL,
     embedding   vector(__EMBED_DIM__) NOT NULL,
-    -- Anahtar kelime araması için: Türkçe ve İngilizce kökler birlikte tutulur.
+    -- For keyword search: Turkish and English stems are kept together.
     tsv         tsvector GENERATED ALWAYS AS (
                     to_tsvector('turkish', content) || to_tsvector('english', content)
                 ) STORED

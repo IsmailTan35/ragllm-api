@@ -22,11 +22,11 @@ class Settings:
     upload_dir: str = os.environ.get("UPLOAD_DIR", "./uploads")
     max_upload_mb: int = int(os.environ.get("MAX_UPLOAD_MB", "50"))
     ocr_languages: str = os.environ.get("OCR_LANGUAGES", "tur+eng")
-    # Belge işleme: aynı anda işlenen belge sayısı; URL'den içe aktarmada süre (sn) ve boyut (MB) sınırı.
+    # Document processing: number of documents processed at once; time (s) and size (MB) limits for URL import.
     ingest_concurrency: int = int(os.environ.get("INGEST_CONCURRENCY", "2"))
     url_fetch_timeout: float = float(os.environ.get("URL_FETCH_TIMEOUT", "20"))
     url_max_mb: int = int(os.environ.get("URL_MAX_MB", "10"))
-    # Arama: varsayılan vektör deposu (pgvector | qdrant), Qdrant ve reranker servisleri.
+    # Search: default vector store (pgvector | qdrant), the Qdrant and reranker services.
     vector_store: str = os.environ.get("VECTOR_STORE", "pgvector")
     qdrant_url: str = os.environ.get("QDRANT_URL", "http://localhost:6333")
     qdrant_collection: str = os.environ.get("QDRANT_COLLECTION", "ragllm_chunks")

@@ -1,7 +1,7 @@
-"""HTML'den ana metni çıkarır: gezinme, altbilgi, kenar çubuğu gibi gürültü atılır, kalan içerik
-Markdown benzeri düz metne çevrilir (başlıklar `#`, liste maddeleri `-`, tablo satırları ` | `).
+"""Extracts the main text from HTML: noise such as navigation, footer and sidebar is dropped and the rest
+is converted to Markdown-like plain text (headings `#`, list items `-`, table rows ` | `).
 
-Başlıkların `#` ile yazılması parçalama tarafında başlık yolunun (heading_path) çıkarılmasını sağlar.
+Writing headings with `#` lets the chunking side derive the heading path (heading_path).
 """
 
 import re
@@ -9,21 +9,21 @@ import re
 from bs4 import BeautifulSoup
 from bs4.element import CData, NavigableString, PreformattedString, Tag
 
-# Her zaman atılan etiketler.
+# Tags that are always dropped.
 NOISE_TAGS = [
     "script", "style", "noscript", "template", "svg", "canvas", "iframe", "object", "embed",
     "nav", "footer", "aside", "button", "select", "dialog", "menu", "head",
 ]  # fmt: skip
 NOISE_ROLES = {"navigation", "banner", "contentinfo", "complementary", "search", "dialog", "alert"}
-# class / id içinde tam kelime olarak geçerse gürültü sayılan adlar.
+# Names that count as noise when they occur as a whole word in class / id.
 NOISE_HINT = re.compile(
     r"(?:^|[-_\s])(nav|navbar|navigation|menu|footer|sidebar|breadcrumbs?|cookies?|consent|advert|ads?|"
     r"share|social|related|comments?|newsletter|popup|modal|skip|toc)(?:[-_\s]|$)",
     re.IGNORECASE,
 )
-# Ana içerik için denenen kimlikler (sırayla).
+# Ids tried for the main content (in order).
 MAIN_IDS = ("main-content", "main", "content", "article", "post")
-# İpucuna göre silinen öğe, kökteki metnin bu oranından fazlasını taşıyorsa silinmez (yanlış eşleşme koruması).
+# An element matched by a hint is not removed if it holds more than this share of the root's text (false-match guard).
 MAX_NOISE_SHARE = 0.5
 
 HEADINGS = {"h1": 1, "h2": 2, "h3": 3, "h4": 4, "h5": 5, "h6": 6}
@@ -33,12 +33,12 @@ BLOCKS = {
 }  # fmt: skip
 
 
-# Doğrudan çocukları satır olan kaplar: aralarındaki boşluk metin değildir.
+# Containers whose direct children are rows: the whitespace between them is not text.
 CONTAINERS = {"ul", "ol", "table", "thead", "tbody", "tfoot", "tr", "dl"}
 
 
 def parse(html: str | bytes, encoding: str | None = None) -> BeautifulSoup:
-    """UTF-8 ise doğrudan çözülür; değilse karakter kümesini (başlık / <meta>) BeautifulSoup bulur."""
+    """Decoded directly if it is UTF-8; otherwise BeautifulSoup detects the character set (header / <meta>)."""
     if isinstance(html, bytes):
         try:
             html = html.decode("utf-8-sig")
@@ -74,14 +74,14 @@ def _main_root(soup: BeautifulSoup) -> Tag:
         return articles[0]
     for name in MAIN_IDS:
         candidate = soup.find(id=name)
-        # Kimlik yanlış yere konmuş olabilir: sayfa metninin kayda değer kısmını taşımıyorsa kullanılmaz.
+        # The id may be misplaced: it is not used unless it holds a significant part of the page text.
         if isinstance(candidate, Tag) and _text_length(candidate) >= 0.3 * max(_text_length(body), 1):
             return candidate
     return body
 
 
 def _remove_noise(root: Tag) -> None:
-    # Sayfa üstbilgisi: içinde gezinme varsa ya da hiç başlık yoksa atılır (makale başlığını taşıyan <header> kalır).
+    # Page header: dropped if it contains navigation or no heading at all (a <header> with the article title stays).
     for header in root.find_all("header"):
         if not header.decomposed and (header.find("nav") or not header.find(list(HEADINGS))):
             header.decompose()
@@ -101,7 +101,7 @@ def _remove_noise(root: Tag) -> None:
             continue
         classes = tag.get("class") or []
         label = " ".join([*classes, str(tag.get("id") or "")]) if isinstance(classes, list) else str(classes)
-        # <form>: arama kutusu ve abonelik formu gürültüdür; ama bazı siteler tüm sayfayı bir forma sarar.
+        # <form>: a search box or subscription form is noise; but some sites wrap the whole page in a form.
         hinted = tag.name == "form" or (label.strip() and NOISE_HINT.search(label))
         if hinted and _text_length(tag) <= MAX_NOISE_SHARE * total:
             tag.decompose()
@@ -114,9 +114,9 @@ def _inline(node: Tag) -> str:
 def _render(node, out: list[str], pre: bool = False) -> None:
     if isinstance(node, NavigableString):
         if isinstance(node, PreformattedString) and not isinstance(node, CData):
-            return  # yorum, doctype, işlem yönergesi
+            return  # comment, doctype, processing instruction
         if not pre and not node.strip() and node.parent is not None and node.parent.name in CONTAINERS:
-            return  # liste maddeleri ve tablo satırları arasındaki biçim boşluğu
+            return  # formatting whitespace between list items and table rows
         out.append(str(node) if pre else re.sub(r"\s+", " ", str(node)))
         return
     if not isinstance(node, Tag):
@@ -158,7 +158,7 @@ def _clean(text: str) -> str:
     text = text.replace("\xa0", " ")
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
     text = "\n".join(lines)
-    # İçinde blok (<p>, <div>) taşıyan liste maddesi: işaret kendi satırında kalmasın.
+    # List item containing a block (<p>, <div>): do not leave the marker on a line of its own.
     text = re.sub(r"(^|\n)-\n+(?=[^\n-])", r"\1- ", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
@@ -167,19 +167,19 @@ def render(root: Tag) -> str:
     out: list[str] = []
     try:
         _render(root, out)
-    except RecursionError:  # aşırı derin iç içe etiketler
+    except RecursionError:  # extremely deeply nested tags
         return _clean(root.get_text("\n"))
     return _clean("".join(out))
 
 
 def html_to_text(html: str | bytes, encoding: str | None = None, main_only: bool = True) -> tuple[str, str]:
-    """(başlık, metin) döndürür. `main_only` kapalıysa gürültü ayıklanır ama ana içerik aranmaz (EPUB bölümleri)."""
+    """Returns (title, text). With `main_only` off, noise is removed but no main content is sought (EPUB chapters)."""
     soup = parse(html, encoding)
     title = page_title(soup)
     root = _main_root(soup) if main_only else (soup.body or soup)
     _remove_noise(root)
     text = render(root)
-    # Sayfa başlığı metinde başlık olarak geçmiyorsa en üste eklenir: başlık yolu ve arama için bağlam verir.
+    # If the page title is not a heading in the text it is added at the top: context for the heading path and search.
     if main_only and title and text and not re.search(r"^# ", text, re.MULTILINE):
         text = f"# {title}\n\n{text}"
     return title, text

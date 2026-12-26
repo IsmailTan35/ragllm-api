@@ -1,8 +1,8 @@
-"""Deney matrisi: yapılandırma listesini açar ve `RagOptions`'a karşı doğrular (saf).
+"""Experiment matrix: expands the configuration list and validates it against `RagOptions` (pure).
 
-Yapılandırmalar sözlüktür; alan adları burada sabit yazılmaz. Böylece arama hattına sonradan eklenen
-bir seçenek (ör. `rerank`, `query_expansion`, `vector_store`) kod değişmeden matrise girebilir, henüz
-var olmayan bir seçenek ise yapılandırmayı düşürmeden "atlandı" olarak kaydedilir.
+Configurations are dicts; field names are not hard-coded here. That way an option added to the search
+pipeline later (e.g. `rerank`, `query_expansion`, `vector_store`) can enter the matrix without a code
+change, while an option that does not exist yet is recorded as "skipped" without failing the run.
 """
 
 import itertools
@@ -18,7 +18,7 @@ LABEL_KEY = "label"
 
 
 def expand_grid(grid: dict[str, list[Any]]) -> list[dict]:
-    """{"mode": ["hybrid", "vector"], "top_k": [3, 6]} → 4 yapılandırma (anahtar sırası korunur)."""
+    """{"mode": ["hybrid", "vector"], "top_k": [3, 6]} → 4 configurations (key order is kept)."""
     if not grid:
         return []
     for key, values in grid.items():
@@ -29,14 +29,14 @@ def expand_grid(grid: dict[str, list[Any]]) -> list[dict]:
 
 
 def describe(options: dict) -> str:
-    """Tablolarda görünen kısa ad: `mode=vector, top_k=3`. Seçenek verilmemişse `varsayılan`."""
+    """Short name shown in tables: `mode=vector, top_k=3`. `varsayılan` if no option is given."""
     if not options:
         return "varsayılan"
     return ", ".join(f"{key}={json.dumps(value, ensure_ascii=False, default=str)}" for key, value in options.items())
 
 
 def validate_options(options: dict) -> tuple[RagOptions | None, str | None]:
-    """(çözülmüş seçenekler, None) ya da (None, atlama nedeni)."""
+    """(resolved options, None) or (None, skip reason)."""
     if not isinstance(options, dict):
         return None, "Yapılandırma bir JSON nesnesi olmalı"
     known = RagOptions.model_fields
@@ -56,10 +56,10 @@ def validate_options(options: dict) -> tuple[RagOptions | None, str | None]:
 
 
 def plan(configs: list[dict] | None = None, grid: dict[str, list[Any]] | None = None) -> list[dict]:
-    """Çalıştırılacak yapılandırmalar: [{"label", "requested", "options", "skip_reason"}].
+    """Configurations to run: [{"label", "requested", "options", "skip_reason"}].
 
-    `configs` (açık liste) ve `grid` (çarpım) birlikte verilebilir; önce `configs` gelir. Bir yapılandırmadaki
-    `label` anahtarı seçenek değil, tablo adıdır. Aynı yapılandırma ikinci kez gelirse atlanır.
+    `configs` (explicit list) and `grid` (product) can be given together; `configs` comes first. The `label`
+    key in a configuration is not an option but the table name. A configuration seen a second time is skipped.
     """
     requested = [dict(c) if isinstance(c, dict) else c for c in (configs or [])] + expand_grid(grid or {})
     if not requested:

@@ -1,14 +1,17 @@
-"""URL'den içe aktarma için güvenli indirme.
+"""Safe download for importing from a URL.
 
-Sunucu, kullanıcının verdiği adrese istek attığı için iç ağa erişim (SSRF) engellenir:
+Because the server sends a request to an address supplied by the user, access to the internal network
+(SSRF) is blocked:
 
-- Yalnızca `http` ve `https`; adreste kullanıcı adı/parola kabul edilmez.
-- Ana makine adı çözülür; çözülen adreslerden HERHANGİ biri herkese açık değilse (loopback, özel ağ,
-  link-local, bulut üstveri adresi 169.254.169.254, CGNAT, IPv6 yerel adresleri...) istek reddedilir.
-- Bağlantı, denetlenen IP adresine kurulur (ad yeniden çözülmez): denetimle bağlantı arasında DNS kaydını
-  değiştirerek (DNS rebinding) denetimi atlatmak mümkün olmaz. TLS doğrulaması yine alan adına göre yapılır.
-- Yönlendirmeler elle izlenir ve her adım aynı denetimden geçer.
-- Toplam süre ve (açılmış) gövde boyutu sınırlıdır; ortamdaki proxy ayarları kullanılmaz.
+- Only `http` and `https`; a username/password in the address is not accepted.
+- The host name is resolved; if ANY of the resolved addresses is not public (loopback, private network,
+  link-local, the cloud metadata address 169.254.169.254, CGNAT, IPv6 local addresses...) the request is
+  rejected.
+- The connection is made to the checked IP address (the name is not resolved again): the check cannot be
+  bypassed by changing the DNS record between the check and the connection (DNS rebinding). TLS verification
+  is still done against the domain name.
+- Redirects are followed manually and every hop goes through the same check.
+- Total time and (decompressed) body size are limited; the environment's proxy settings are not used.
 """
 
 import asyncio
@@ -28,7 +31,7 @@ MAX_URL_LENGTH = 2000
 USER_AGENT = "RagLLM/1.0 (yerel belge aktarici)"
 ACCEPT = "text/html,application/xhtml+xml,text/plain;q=0.9,text/markdown;q=0.9,application/pdf;q=0.8,*/*;q=0.1"
 
-# İçerik türü → saklanacak dosya uzantısı. Listede olmayan türler reddedilir.
+# Content type → file extension to store under. Types not in the list are rejected.
 CONTENT_TYPES = {
     "text/html": ".html",
     "application/xhtml+xml": ".html",
@@ -39,14 +42,14 @@ CONTENT_TYPES = {
 }
 
 IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
-# (ana makine, port) → IP adresleri. Testte sahtesi verilir.
+# (host, port) → IP addresses. Tests pass a fake one.
 Resolver = Callable[[str, int], Awaitable[list[IPAddress]]]
 
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
 
 
 class UrlError(ValueError):
-    """`status`: uç noktanın döndüreceği HTTP kodu (400 geçersiz/engelli adres, 502 indirilemedi, 413, 415)."""
+    """`status`: the HTTP code the endpoint will return (400 invalid/blocked address, 502 download failed, 413, 415)."""
 
     def __init__(self, message: str, status: int = 400) -> None:
         super().__init__(message)
@@ -55,7 +58,7 @@ class UrlError(ValueError):
 
 @dataclass
 class FetchedPage:
-    url: str  # yönlendirmelerden sonraki son adres
+    url: str  # final address after redirects
     content: bytes
     content_type: str
     charset: str | None
@@ -63,7 +66,7 @@ class FetchedPage:
 
 
 def is_public_ip(ip: IPAddress) -> bool:
-    """Adres internete açık mı? IPv6 içine gömülü IPv4 adresleri (eşlenmiş, 6to4, NAT64, Teredo) açılıp denetlenir."""
+    """Is the address public? IPv4 addresses embedded in IPv6 (mapped, 6to4, NAT64, Teredo) are unpacked and checked."""
     if isinstance(ip, ipaddress.IPv6Address):
         embedded = ip.ipv4_mapped or ip.sixtofour
         if embedded is None and ip.teredo is not None:
@@ -76,7 +79,7 @@ def is_public_ip(ip: IPAddress) -> bool:
 
 
 def validate_url(url: str) -> tuple[str, str, int]:
-    """Adresi denetler; (şema, ana makine, port) döndürür. Ağ erişimi yapmaz."""
+    """Validates the address; returns (scheme, host, port). Does no network access."""
     if not isinstance(url, str) or not url.strip():
         raise UrlError("Adres boş.")
     url = url.strip()
@@ -97,7 +100,7 @@ def validate_url(url: str) -> tuple[str, str, int]:
         raise UrlError("Adreste ana makine adı yok.")
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         raise UrlError("İç ağ adreslerine istek atılamaz.")
-    # IP olarak yazılmış ana makine doğrudan denetlenir (DNS'e gitmeden).
+    # A host written as an IP is checked directly (without going to DNS).
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:
@@ -106,7 +109,7 @@ def validate_url(url: str) -> tuple[str, str, int]:
         raise UrlError("İç ağ adreslerine istek atılamaz.")
     if literal is None:
         try:
-            host = host.encode("idna").decode("ascii")  # Türkçe karakterli alan adları
+            host = host.encode("idna").decode("ascii")  # domain names with Turkish characters
         except UnicodeError as exc:
             raise UrlError("Ana makine adı geçersiz.") from exc
     return scheme, host, port or (443 if scheme == "https" else 80)
@@ -120,7 +123,7 @@ async def resolve_host(host: str, port: int) -> list[IPAddress]:
         raise UrlError(f"Ana makine adı çözülemedi: {host}", 502) from exc
     addresses: list[IPAddress] = []
     for info in infos:
-        # IPv6'da adres "fe80::1%eth0" biçiminde bölge taşıyabilir.
+        # In IPv6 the address can carry a zone, as in "fe80::1%eth0".
         ip = ipaddress.ip_address(info[4][0].split("%")[0])
         if ip not in addresses:
             addresses.append(ip)
@@ -128,7 +131,7 @@ async def resolve_host(host: str, port: int) -> list[IPAddress]:
 
 
 async def checked_address(host: str, port: int, resolver: Resolver) -> IPAddress:
-    """Ana makineyi çözer; adreslerin hepsi herkese açıksa bağlanılacak olanı döndürür (IPv4 tercih edilir)."""
+    """Resolves the host; if all addresses are public, returns the one to connect to (IPv4 preferred)."""
     addresses = await resolver(host, port)
     if not addresses:
         raise UrlError(f"Ana makine adı çözülemedi: {host}", 502)
@@ -138,7 +141,7 @@ async def checked_address(host: str, port: int, resolver: Resolver) -> IPAddress
 
 
 def _pinned_request(url: str, scheme: str, host: str, port: int, ip: IPAddress) -> tuple[str, dict, dict]:
-    """İsteği denetlenen IP'ye yöneltir: adres IP ile, `Host` başlığı ve TLS SNI alan adıyla kurulur."""
+    """Points the request at the checked IP: the address uses the IP, the `Host` header and TLS SNI the domain name."""
     parts = urlsplit(url)
     address = f"[{ip}]" if ip.version == 6 else str(ip)
     default_port = 443 if scheme == "https" else 80
@@ -171,13 +174,13 @@ async def fetch_url(
     timeout: float | None = None,
     max_bytes: int | None = None,
 ) -> FetchedPage:
-    """Adresi indirir. Engelli ya da hatalı durumda `UrlError` fırlatır."""
+    """Downloads the address. Raises `UrlError` if it is blocked or fails."""
     timeout = settings.url_fetch_timeout if timeout is None else timeout
     max_bytes = settings.url_max_mb * 1024 * 1024 if max_bytes is None else max_bytes
     deadline = time.monotonic() + timeout
     current = url.strip() if isinstance(url, str) else url
 
-    # trust_env=False: HTTP(S)_PROXY ortam değişkenleri denetimi dolanmasın.
+    # trust_env=False: so the HTTP(S)_PROXY environment variables cannot bypass the check.
     async with httpx.AsyncClient(follow_redirects=False, trust_env=False, transport=transport) as client:
         for _hop in range(MAX_REDIRECTS + 1):
             scheme, host, port = validate_url(current)
@@ -211,7 +214,7 @@ async def fetch_url(
                         if declared.isdigit() and int(declared) > max_bytes:
                             raise UrlError(f"Sayfa {limit_mb:g} MB sınırını aşıyor.", 413)
                         body = bytearray()
-                        # aiter_bytes sıkıştırılmış gövdeyi açarak verir: sınır açılmış boyuta uygulanır.
+                        # aiter_bytes yields the body decompressed: the limit applies to the decompressed size.
                         async for chunk in response.aiter_bytes():
                             body.extend(chunk)
                             if len(body) > max_bytes:

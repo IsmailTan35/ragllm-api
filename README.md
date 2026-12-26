@@ -1,34 +1,38 @@
-# RagLLM
+# RagLLM API
 
-Tamamen yerelde çalışan bir RAG (Retrieval-Augmented Generation) deneme projesi. Belge yüklersiniz, soru sorarsınız; yerel bir LLM yalnızca bu belgelere dayanarak ve kaynak göstererek cevap verir.
+A RAG (Retrieval-Augmented Generation) project that runs entirely on your own machine. You upload documents and ask questions; a local LLM answers using only those documents and cites its sources.
 
-Amaç RAG ve vektör veritabanlarını elle kurup ölçerek öğrenmektir. Bu yüzden her arama özelliği istek başına açılıp kapanır, her istek iz bırakır ve varsayılanlar bir değerlendirme kümesinde ölçülerek seçilmiştir. Proje yayına alınmak üzere tasarlanmadı: kimlik doğrulama yoktur ve portlar yalnızca `127.0.0.1` adresine açılır.
+The goal is to learn RAG and vector databases by building the pieces by hand and measuring them. Every retrieval feature can be switched per request, every request leaves a trace, and the defaults were chosen by measuring them on an evaluation set.
 
-Bu repo backend'i, `docker-compose.yml` dosyasını ve değerlendirme kümesini içerir. Arayüz ayrı repodadır: [ragllm-next-web](https://github.com/IsmailTan35/ragllm-next-web).
+This is a learning project, not a production service: there is no authentication and every port is bound to `127.0.0.1`.
 
-İçindekiler: [Hızlı başlangıç](#hızlı-başlangıç) · [Mimari](#mimari) · [Özellikler](#özellikler) · [Ölçüm sonuçları](#ölçüm-sonuçları) · [Testler](#testler) · [Model değiştirme](#model-değiştirme) · [Sorun giderme](#sorun-giderme) · [Denenecekler](#denenecekler) · [Yeni özellik ekleme](#yeni-özellik-ekleme) · [Belgeler](docs/README.md)
+This repository holds the backend, `docker-compose.yml` and the evaluation set. The web interface lives in a separate repository: [ragllm-next-web](https://github.com/IsmailTan35/ragllm-next-web).
 
-## Hızlı başlangıç
+Contents: [Quick start](#quick-start) · [Architecture](#architecture) · [Features](#features) · [Measured results](#measured-results) · [Tests](#tests) · [Changing models](#changing-models) · [Troubleshooting](#troubleshooting) · [Extending the project](#extending-the-project) · [Further documentation](#further-documentation)
 
-### Gereksinimler
+> The interface, API error messages, the evaluation set and the documents under `docs/` are in Turkish. The system is built for Turkish and English content.
 
-- Windows 11 ve Docker Desktop (WSL2 arka ucu), Docker Compose v2
-- NVIDIA ekran kartı ve güncel sürücü; `ollama` ve `reranker` servisleri GPU ayırır
-- Boş disk alanı: imajlar ve modeller için 15 GB civarı ayırın
+## Quick start
 
-Host'ta Python ya da Node gerekmez; her şey konteynerlerde çalışır.
+### Requirements
 
-### Çalıştırma
+- Windows 11 with Docker Desktop (WSL2 backend) and Docker Compose v2
+- An NVIDIA graphics card with a current driver; the `ollama` and `reranker` services reserve the GPU
+- About 15 GB of free disk space for images and models
 
-Arayüz reposu bu reponun yanına klonlanmış olmalıdır; `docker-compose.yml` onu `../ragllm-next-web` yolundan derler (farklı bir yerdeyse `.env` içinde `FRONTEND_DIR` ile gösterin):
+Python and Node are not needed on the host. Everything runs in containers.
+
+### Run
+
+The interface repository must be cloned next to this one. `docker-compose.yml` builds it from `../ragllm-next-web`; if it is somewhere else, set `FRONTEND_DIR` in `.env`.
 
 ```
 RagLLM/
-├── ragllm-api/        (bu repo: backend, docker-compose.yml, eval/)
-└── ragllm-next-web/   (arayüz)
+├── ragllm-api/        (this repo: backend, docker-compose.yml, eval/)
+└── ragllm-next-web/   (interface)
 ```
 
-Komutların hepsi `ragllm-api` klasöründen çalıştırılır.
+Run every command from the `ragllm-api` folder.
 
 ```powershell
 Copy-Item .env.example .env
@@ -38,361 +42,374 @@ Copy-Item .env.example .env
 docker compose up -d --build
 ```
 
-`.env` zaten varsa kopyalama adımını atlayın, yoksa ayarlarınızın üzerine yazılır.
+Skip the copy step if `.env` already exists, otherwise your settings are overwritten.
 
-İlk açılışta imajlar derlenir ve `ollama-pull` modelleri indirir (`bge-m3` yaklaşık 1,2 GB, `gemma3:4b` yaklaşık 3,3 GB). Bağlantı hızına göre birkaç dakikadan yarım saate kadar sürebilir. Backend modellerin inmesini beklemeden açılır; inmeden yapılan yükleme ve sorular hata verir. İlerlemeyi izleyin:
+On first start the images are built and `ollama-pull` downloads the models (`bge-m3` about 1.2 GB, `gemma3:4b` about 3.3 GB). This takes from a few minutes to half an hour depending on your connection. The backend starts without waiting for the models; uploads and questions fail until they are downloaded. Follow the progress:
 
 ```powershell
 docker compose logs -f ollama-pull
 ```
 
-Hazır olup olmadığını kontrol edin (`embed_ready` ve `llm_ready` değerleri `True` olmalı):
+Check that the system is ready (`embed_ready` and `llm_ready` must be `True`):
 
 ```powershell
 Invoke-RestMethod http://localhost:8000/api/health
 ```
 
-Sonra http://localhost:3000 adresini açın. Durdurmak için `docker compose down` kullanın; veriler ve modeller volume'larda kalır.
+Then open http://localhost:3000. Stop with `docker compose down`; data and models stay in their volumes.
 
-Bu komut `reranker` ve `qdrant` servislerini de başlatır. İkisi de isteğe bağlıdır; kullanmayacaksanız `docker compose stop reranker qdrant` ile durdurabilirsiniz, arama onlarsız çalışır.
+The command also starts the `reranker` and `qdrant` services. Both are optional. If you do not need them, stop them with `docker compose stop reranker qdrant`; retrieval works without them.
 
-### İlk deneme
+### First try
 
-Örnek belgeleri yükleyin (`eval/docs` içindeki 10 belge):
+Upload the sample documents (the 10 files in `eval/docs`):
 
 ```powershell
 Get-ChildItem eval\docs -File | ForEach-Object { curl.exe -s -F "files=@$($_.FullName)" http://localhost:8000/api/documents }
 ```
 
-Arayüzde soru sorun ya da LLM'i karıştırmadan yalnızca aramayı deneyin:
+Ask a question in the interface, or try retrieval alone without the LLM:
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://localhost:8000/api/search -ContentType "application/json" -Body '{"query": "XR-2040 pil omru", "top_k": 5, "mode": "hybrid"}'
 ```
 
-Sonuçtaki `vector_rank` ve `keyword_rank` alanları her parçanın hangi aramadan geldiğini gösterir; `vector_score` kosinüs benzerliği, `keyword_score` `ts_rank_cd` puanıdır.
+In the result, `vector_rank` and `keyword_rank` show which search each chunk came from; `vector_score` is cosine similarity and `keyword_score` is the `ts_rank_cd` score.
 
-## Mimari
+## Architecture
 
-Ayrıntılı anlatım, diyagramlar, veri modeli ve tasarım kararları: [docs/architecture.md](docs/architecture.md).
+Diagrams, the data model and design decisions are in [docs/architecture.md](docs/architecture.md) (Turkish).
 
-| Servis | Görev | Adres |
+| Service | Role | Address |
 |---|---|---|
-| `frontend` | Next.js arayüzü (ayrı repo) | http://localhost:3000 |
-| `backend` | FastAPI: yükleme, işleme, arama, sohbet, değerlendirme | http://localhost:8000 (API belgesi: `/docs`) |
-| `postgres` | pgvector eklentili PostgreSQL 17; doğruluk kaynağı | `127.0.0.1:5432` |
-| `ollama` | Embedding ve LLM, GPU üzerinde | `127.0.0.1:11434` |
-| `ollama-pull` | Modelleri indirip kapanan tek seferlik iş | |
-| `reranker` | İsteğe bağlı: cross-encoder (`bge-reranker-v2-m3`, text-embeddings-inference), GPU üzerinde | `127.0.0.1:8081` |
-| `qdrant` | İsteğe bağlı: ikinci vektör deposu; backend PostgreSQL'den kendiliğinden eşitler | `127.0.0.1:6333` (gRPC 6334) |
+| `frontend` | Next.js interface (separate repository) | http://localhost:3000 |
+| `backend` | FastAPI: upload, processing, retrieval, chat, evaluation | http://localhost:8000 (API reference at `/docs`) |
+| `postgres` | PostgreSQL 17 with pgvector; the source of truth | `127.0.0.1:5432` |
+| `ollama` | Embedding model and LLM, on the GPU | `127.0.0.1:11434` |
+| `ollama-pull` | One-off job that downloads the models and exits | |
+| `reranker` | Optional cross-encoder (`bge-reranker-v2-m3`, text-embeddings-inference), on the GPU | `127.0.0.1:8081` |
+| `qdrant` | Optional second vector store; the backend syncs it from PostgreSQL | `127.0.0.1:6333` (gRPC 6334) |
 
-Modeller: embedding `bge-m3` (1024 boyut), cevap `gemma3:4b`; ikisi de Ollama üzerinde.
+Models: `bge-m3` for embeddings (1024 dimensions) and `gemma3:4b` for answers, both served by Ollama.
 
-**Belge yükleme:** dosya diske yazılır ve SHA-256 özeti alınır → metin çıkarılır (gerekirse OCR) → parçalanır → parçalar 16'lık gruplarla embedding'e çevrilir → metin, vektör ve tam metin sütunu tek transaction'da `chunks` tablosuna yazılır. İşleme arka planda yürür; aşama ve yüzde belge kaydından izlenir.
+**Uploading a document:** the file is written to disk and hashed (SHA-256) → text is extracted (with OCR when needed) → the text is split into chunks → chunks are embedded in batches of 16 → text, vector and full-text column are written to the `chunks` table in one transaction. Processing runs in the background; stage and percentage are visible on the document record.
 
-**Soru:** sorgu yeniden yazma (yalnızca takip sorularında) → sorgu genişletme (isteğe bağlı) → embedding → vektör ve anahtar kelime aramaları, ağırlıklı RRF ile birleştirme → reranker (isteğe bağlı) → bağlam bütçesi → LLM (akış) → atıf ve sayı denetimi → mesaj ve iz kaydı.
+**Asking a question:** query rewriting (follow-up questions only) → query expansion (optional) → embedding → vector and keyword search, merged with weighted RRF → reranker (optional) → context budget → LLM (streamed) → citation and number checks → message and trace are saved.
 
-### Kod yapısı
+### Code layout
 
 ```
 app/
-├── main.py            uygulamayı kurar; routers/ içindeki her modülü kendiliğinden yükler
-├── config.py          ortam değişkenlerinden ayarlar
-├── db.py              bağlantı havuzu ve sorgu yardımcıları
-├── migrate.py         migration uygulayıcısı (açılışta çalışır)
-├── migrations/        NNNN_ad.sql dosyaları
-├── routers/           uç noktalar: health, documents, chunks, collections, search, chat, conversations,
+├── main.py            builds the app; loads every module in routers/ automatically
+├── config.py          settings from environment variables
+├── db.py              connection pool and query helpers
+├── migrate.py         migration runner (runs at startup)
+├── migrations/        NNNN_name.sql files
+├── routers/           endpoints: health, documents, chunks, collections, search, chat, conversations,
 │                      feedback, traces, stats, settings, models, evaluation
 ├── rag/
-│   ├── pipeline.py    RagOptions ve arama aşamaları: yeniden yazma → genişletme → embedding → arama → reranker
-│   ├── retrieval.py   aday listeleri (vektör deposu + tam metin), ağırlıklı RRF, belge filtresi
-│   ├── expansion.py   sorgu genişletme aşaması (çoklu sorgu, HyDE)
-│   ├── rerank.py      reranker aşaması (ayrı servise HTTP; kapalıysa atlanır)
-│   ├── prompts.py     sistem istemi şablonları, sorgu yeniden yazma istemi, bağlam kurma
-│   ├── generation.py  cevap üretimi: bağlam bütçesi, atıf doğrulama, sayısal denetim, takip soruları
-│   └── tracing.py     izleme (trace) kaydı
-├── vectorstores/      vektör deposu arayüzü; pgvector ve Qdrant uygulamaları; PostgreSQL → Qdrant eşitlemesi
+│   ├── pipeline.py    RagOptions and the retrieval stages: rewrite → expand → embed → search → rerank
+│   ├── retrieval.py   candidate lists (vector store + full text), weighted RRF, document filter
+│   ├── expansion.py   query expansion (multi-query, HyDE)
+│   ├── rerank.py      reranker stage (HTTP call to a separate service; skipped when it is down)
+│   ├── prompts.py     system prompt templates, query rewriting prompt, context building
+│   ├── generation.py  answer generation: context budget, citation validation, number check, follow-ups
+│   └── tracing.py     trace records
+├── vectorstores/      vector store interface; pgvector and Qdrant implementations; PostgreSQL → Qdrant sync
 ├── ingest/
-│   ├── parsing.py     metin çıkarma ve OCR (PDF, DOCX, metin, görsel); türe göre yönlendirme
-│   ├── formats.py     HTML, PPTX, XLSX, CSV, EPUB, e-posta
-│   ├── html_text.py   HTML'den ana metin (gezinme/altbilgi ayıklama)
-│   ├── urlfetch.py    URL'den güvenli indirme (iç ağ adresleri engellenir)
-│   ├── chunking.py    parçalama stratejileri: recursive, markdown, sentence, semantic
-│   ├── collections.py koleksiyonlar
-│   ├── store.py       belge kayıt sorguları (listeleme, süzme, kopya arama)
-│   └── service.py     belge işleme (çıkarma → parçalama → embedding → kayıt), kuyruk ve ilerleme
-├── evaluation/        ölçüm mantığı: metrikler, kurala dayalı kontroller, LLM hakemi, çalıştırıcı, karşılaştırma
+│   ├── parsing.py     text extraction and OCR (PDF, DOCX, text, images); dispatch by type
+│   ├── formats.py     HTML, PPTX, XLSX, CSV, EPUB, e-mail
+│   ├── html_text.py   main text from HTML (drops navigation and footers)
+│   ├── urlfetch.py    safe download from a URL (internal network addresses are blocked)
+│   ├── chunking.py    chunking strategies: recursive, markdown, sentence, semantic
+│   ├── collections.py collections
+│   ├── store.py       document queries (listing, filtering, duplicate lookup)
+│   └── service.py     document processing (extract → chunk → embed → store), queue and progress
+├── evaluation/        metrics, rule-based checks, LLM judge, runner, comparison
 └── llm/
-    └── ollama.py      Ollama istemcisi (embedding, sohbet, model yönetimi, eşzamanlı üretim sınırı)
-scripts/eval.py             arama ve cevap kalitesi değerlendirmesi
-scripts/bench_retrieval.py  arama yapılandırmalarını karşılaştırır (isabet, MRR, aşama gecikmeleri)
-scripts/bench_hnsw.py       HNSW parametreleri: pgvector ve Qdrant'ta recall ve gecikme (sentetik veri)
-eval/                       değerlendirme kümesi: 10 belge, 60 soru
-tests/unit/                 birim testleri (pytest; veritabanı ve model gerektirmez)
-tests/smoke*.py             uçtan uca testler (çalışan servislere karşı)
+    └── ollama.py      Ollama client (embedding, chat, model management, concurrency limit)
+scripts/eval.py             retrieval and answer quality evaluation
+scripts/bench_retrieval.py  compares retrieval configurations (hits, MRR, stage latency)
+scripts/bench_hnsw.py       HNSW parameters: recall and latency in pgvector and Qdrant (synthetic data)
+eval/                       evaluation set: 10 documents, 60 questions
+tests/unit/                 unit tests (pytest; need no database or model)
+tests/smoke*.py             end-to-end tests (against running services)
 ```
 
-## Özellikler
+## Features
 
-### Belge işleme
+### Document processing
 
-Uç noktalar ve alanlar: [docs/api/ingestion.md](docs/api/ingestion.md).
+Endpoints and fields: [docs/api/ingestion.md](docs/api/ingestion.md).
 
-- **Kaynaklar:** dosya yükleme (`POST /api/documents`), URL'den içe aktarma (`/url`), yapıştırılan metin (`/text`). Dosya sınırı 50 MB.
-- **Türler:** PDF, DOCX, PPTX, XLSX, CSV/TSV, HTML, EPUB, e-posta (`.eml`), Markdown, TXT ve görseller (PNG, JPG, TIFF, BMP, WEBP). Türkçe ve İngilizce.
-- **Metin çıkarma:** PDF sayfa sayfa okunur; bir sayfada 50 karakterden az metin varsa sayfa 200 DPI ile görüntüye çevrilip Tesseract (`tur+eng`) uygulanır. Görseller doğrudan OCR'a gider. PPTX'te her slayt, XLSX'te her çalışma sayfası, EPUB'da her bölüm bir sayfadır; XLSX/CSV satırları `Başlık: değer; Başlık: değer` biçiminde metne çevrilir. HTML'de gezinme, altbilgi ve kenar çubuğu atılır. Başlıklar metne `#` ile yazılır.
-- **Parçalama:** dört strateji. `recursive` (varsayılan; yaklaşık 1200 karakter, 200 karakter örtüşme), `markdown` (başlıklara göre), `sentence` (cümle sınırlarında; Türkçe kısaltmaları bölmez), `semantic` (ardışık cümlelerin embedding benzerliği düştüğü yerde). Strateji, boyut, örtüşme ve "bağlamsal parça" (embedding'e belge adı ve başlık yolu eklenir) yüklemede seçilir. `POST /api/documents/{id}/reindex` ile dosyayı yeniden yüklemeden değiştirilir.
-- **Kopya tespiti:** aynı içerik (SHA-256) daha önce yüklenmişse yeni belge oluşturulmaz, var olan döner. `on_duplicate=allow` ile yine yüklenir.
-- **Düzenleme:** koleksiyonlar (bir belge tek koleksiyonda), etiketler, serbest üstveri.
-- **İlerleme:** aynı anda en fazla 2 belge işlenir. Aşama ve yüzde belge kaydında görünür (`stage`, `progress`). Başarısız belge `POST /api/documents/{id}/retry` ile yeniden denenir.
-- **İnceleme:** çıkarılmış tam metin, parça listesi, parçanın metindeki karakter aralığı ve başlık yolu, parça uzunluğu istatistikleri.
+- **Sources:** file upload (`POST /api/documents`), import from a URL (`/url`), pasted text (`/text`). File limit: 50 MB.
+- **Types:** PDF, DOCX, PPTX, XLSX, CSV/TSV, HTML, EPUB, e-mail (`.eml`), Markdown, TXT and images (PNG, JPG, TIFF, BMP, WEBP).
+- **Text extraction:** PDFs are read page by page; a page with fewer than 50 characters of text is rendered at 200 DPI and passed to Tesseract (`tur+eng`). Images go straight to OCR. Each PPTX slide, XLSX sheet and EPUB chapter counts as a page. Spreadsheet rows become `Header: value; Header: value` text. Navigation, footers and sidebars are removed from HTML.
+- **Chunking:** four strategies. `recursive` (default; about 1200 characters with 200 overlap), `markdown` (by headings), `sentence` (at sentence boundaries; does not split Turkish abbreviations), `semantic` (where the embedding similarity of consecutive sentences drops). Strategy, size, overlap and "contextual chunks" (document name and heading path are added to the embedded text) are chosen at upload. `POST /api/documents/{id}/reindex` changes them without uploading the file again.
+- **Duplicate detection:** if the same content (SHA-256) was uploaded before, the existing document is returned. `on_duplicate=allow` uploads it anyway.
+- **Organisation:** collections (a document belongs to one collection), tags, free-form metadata.
+- **Progress:** at most 2 documents are processed at once. A failed document can be retried with `POST /api/documents/{id}/retry`.
+- **Inspection:** the full extracted text, the chunk list, each chunk's character range and heading path, chunk length statistics.
 
-### Arama
+### Retrieval
 
-Uç noktalar ve alanlar: [docs/api/retrieval.md](docs/api/retrieval.md). Ölçümler ve varsayılanların gerekçesi: [docs/retrieval-experiments.md](docs/retrieval-experiments.md).
+Endpoints and fields: [docs/api/retrieval.md](docs/api/retrieval.md). Measurements and the reasoning behind the defaults: [docs/retrieval-experiments.md](docs/retrieval-experiments.md).
 
-`hybrid` modunda iki ayrı aday listesi alınır (her biri en fazla 30 parça):
+In `hybrid` mode two candidate lists are fetched, up to 30 chunks each:
 
-- vektör: soru embedding'ine kosinüs uzaklığı en küçük parçalar (pgvector, HNSW),
-- anahtar kelime: sorudaki kelimelerden herhangi birini içeren parçalar, `ts_rank_cd` ile sıralanır (PostgreSQL tam metin araması, Türkçe ve İngilizce kökler).
+- vector: the chunks with the smallest cosine distance to the question embedding (pgvector, HNSW),
+- keyword: chunks containing any word of the question, ranked by `ts_rank_cd` (PostgreSQL full-text search with Turkish and English stemming).
 
-Listeler ağırlıklı **RRF** (Reciprocal Rank Fusion) ile birleştirilir: her parçanın puanı, geçtiği listelerdeki `ağırlık / (rrf_k + sıra)` değerlerinin toplamıdır. Ham puanların ölçeklerini eşitlemek gerekmez. Varsayılanlar `rrf_k=2`, vektör 1,0, anahtar kelime 0,3. Bu değerlerle anahtar kelime araması vektörün ilk iki adayı arasında hakemlik yapar, ama zayıf bir kelime eşleşmesi vektörün birincisini yerinden edemez. En iyi `TOP_K` (6) parça seçilir. `vector` ve `keyword` modlarında yalnızca ilgili liste kullanılır.
+The lists are merged with weighted **RRF** (Reciprocal Rank Fusion): a chunk's score is the sum of `weight / (rrf_k + rank)` over the lists it appears in, so raw scores never need to be put on a common scale. The defaults are `rrf_k=2`, vector weight 1.0 and keyword weight 0.3. With these values keyword search settles ties between the top two vector candidates, but a weak word match cannot displace the top vector result. The best `TOP_K` (6) chunks are kept. The `vector` and `keyword` modes use only their own list.
 
-İsteğe bağlı ekler, hepsi istek başına açılır:
+Optional additions, each switchable per request:
 
-- **Kısa kod sorgusu artışı** (`code_boost`, varsayılan açık): sorgu en fazla üç kelimeyse ve kod benzeri bir sözcük içeriyorsa (`RMA-4471`), anahtar kelime listesi öne alınır.
-- **Reranker** (`rerank`, varsayılan kapalı): ilk 20 adayı cross-encoder ile yeniden sıralar.
-- **Sorgu genişletme** (`query_expansion`, varsayılan kapalı): LLM soruyu birkaç biçimde yeniden yazar (`multi_query`) ya da varsayımsal bir cevap yazar (`hyde`); her sorgu ayrı aranır, listeler aynı RRF ile birleşir.
-- **Qdrant** (`vector_store`): vektör adayları pgvector yerine Qdrant'tan alınır. `native_hybrid` ile birleştirmeyi Qdrant'ın kendisi yapar (yoğun + seyrek vektör).
+- **Short code query boost** (`code_boost`, on by default): when the query has at most three words and one of them looks like a code (`RMA-4471`), the keyword list is given more weight than the vector list.
+- **Reranker** (`rerank`, off by default): re-orders the top 20 candidates with a cross-encoder.
+- **Query expansion** (`query_expansion`, off by default): the LLM rewrites the question in several ways (`multi_query`) or writes a hypothetical answer (`hyde`); each query is searched separately and the lists are merged with the same RRF.
+- **Qdrant** (`vector_store`): vector candidates come from Qdrant instead of pgvector. With `native_hybrid`, Qdrant does the merging itself (dense + sparse vectors).
 
-Reranker ve Qdrant ayrı servislerdir; kapalıysa arama onlarsız tamamlanır ve durum ize yazılır.
+The reranker and Qdrant are separate services. When one is down, retrieval completes without it and the trace records what happened.
 
-İstek gövdesindeki `options` nesnesi (`RagOptions`) o isteğin ayarlarını değiştirir:
+The `options` object in the request body (`RagOptions`) overrides the settings for that request:
 
-| Alan | Varsayılan | Anlamı |
+| Field | Default | Meaning |
 |---|---|---|
-| `mode` | `hybrid` | `hybrid`, `vector` ya da `keyword` |
-| `top_k` | `TOP_K` (6) | modele verilen parça sayısı |
-| `candidates` | 30 | her aramadan alınan aday sayısı |
-| `temperature` | 0.2 | cevap üretim sıcaklığı |
-| `model` | `LLM_MODEL` | cevap modeli (Ollama'da indirilmiş olmalı) |
-| `document_ids` | yok | verilirse arama yalnızca bu belgelerde yapılır |
-| `vector_weight`, `keyword_weight`, `rrf_k` | 1.0, 0.3, 2 | hibrit birleştirme ağırlıkları ve RRF sabiti |
-| `keyword_ranker` | `ts_rank_cd` | anahtar kelime sıralaması: `ts_rank_cd` ya da `bm25` |
-| `code_boost` | `true` | kısa kod sorgularında anahtar kelime listesini öne al |
-| `rerank`, `rerank_candidates` | `RERANK` (`false`), 20 | cross-encoder ile yeniden sıralama ve ona verilen aday sayısı |
-| `query_expansion`, `expansion_queries` | `"none"`, 3 | `none`, `multi_query` ya da `hyde`; çoklu sorguda üretilen sorgu sayısı |
-| `vector_store`, `native_hybrid` | `VECTOR_STORE` (`pgvector`), `false` | `pgvector` ya da `qdrant`; Qdrant'ın kendi hibrit araması |
-| `ef_search` | deponun varsayılanı | HNSW arama genişliği |
+| `mode` | `hybrid` | `hybrid`, `vector` or `keyword` |
+| `top_k` | `TOP_K` (6) | number of chunks given to the model |
+| `candidates` | 30 | candidates taken from each search |
+| `temperature` | 0.2 | generation temperature |
+| `model` | `LLM_MODEL` | answer model (must be downloaded in Ollama) |
+| `document_ids` | none | restricts retrieval to these documents |
+| `vector_weight`, `keyword_weight`, `rrf_k` | 1.0, 0.3, 2 | hybrid weights and the RRF constant |
+| `keyword_ranker` | `ts_rank_cd` | keyword ranking: `ts_rank_cd` or `bm25` |
+| `code_boost` | `true` | favour the keyword list for short code queries |
+| `rerank`, `rerank_candidates` | `RERANK` (`false`), 20 | cross-encoder reranking and how many candidates it receives |
+| `query_expansion`, `expansion_queries` | `"none"`, 3 | `none`, `multi_query` or `hyde`; number of generated queries |
+| `vector_store`, `native_hybrid` | `VECTOR_STORE` (`pgvector`), `false` | `pgvector` or `qdrant`; Qdrant's own hybrid search |
+| `ef_search` | store default | HNSW search width |
 
-### Sohbet ve cevap üretimi
+### Chat and answer generation
 
-Uç noktalar ve NDJSON olaylarının tam listesi: [docs/api/chat.md](docs/api/chat.md).
+Endpoints and the full list of NDJSON events: [docs/api/chat.md](docs/api/chat.md).
 
-- **Akış** (`POST /api/chat`): yanıt satır satır JSON (NDJSON) olarak gelir: `meta`, `sources`, `token`..., `done`. `done` olayı isteğin `trace_id` değerini ve denetim sonuçlarını taşır.
-- **Sorgu yeniden yazma:** sohbette önceki mesaj varsa LLM, son mesajlara (varsayılan 6) bakarak "peki ya o?" gibi bir soruyu tek başına anlaşılır hale getirir. İlk soruda bu adım atlanır.
-- **İstem:** parçalar numaralandırılıp bağlam olarak verilir. Sistem istemi yalnızca bağlamı kullanmasını, kaynağı `[1]` biçiminde belirtmesini ve sorunun dilinde cevaplamasını ister. Şablonlar: `default`, `concise`, `detailed`, `bullets`, `quotes`, `custom`.
-- **Bağlam bütçesi:** geçmiş ve parçalar modelin bağlam penceresine (`LLM_NUM_CTX`, 8192) sığdırılır; sığmayan parçalar `done` olayında bildirilir. Pencerenin dışında kalan eski mesajlar LLM ile özetlenir.
-- **Cevap denetimi:** cevap bitince `[n]` işaretleri ayıklanır (`used_sources`, `invalid_citations`) ve cevaptaki sayı ile kodların parçalarda geçip geçmediğine bakılır (`warnings`). Denetim cevabı değiştirmez.
-- **"Bulunamadı" kısa yolu** (`no_answer_mode: "skip"`): parça yoksa ya da en iyi benzerlik eşiğin altındaysa LLM çağrılmaz.
-- **Sohbet işlemleri** (`/api/conversations`): yeniden üretme (eski cevap sürüm olarak saklanır), mesaj düzenleme, yeniden adlandırma, sabitleme, arşivleme, metin arama, LLM ile başlık, Markdown/JSON dışa aktarma, sohbet bazında kalıcı seçenekler (belge ya da koleksiyon filtresi).
-- **Geri bildirim** (`/api/messages/{id}/feedback`, `/api/feedback`): beğeni/beğenmeme, neden etiketi, yorum; beğenilmeyenlerin değerlendirme kümesi biçiminde JSONL dışa aktarımı.
-- **Sağlamlık:** Ollama'ya erişilemediğinde ve model bulunamadığında `error` olayı `code` taşır (`ollama_unreachable`, `model_not_found`, `timeout`). Eşzamanlı üretim sınırı aşılınca istek sıraya girer ve `queue` olayı alır. İstemci bağlantıyı keserse o ana kadarki cevap "yarıda kesildi" işaretiyle kaydedilir.
+- **Streaming** (`POST /api/chat`): the response arrives as one JSON object per line (NDJSON): `meta`, `sources`, `token`..., `done`. The `done` event carries the request's `trace_id` and the check results.
+- **Query rewriting:** when the conversation has earlier messages, the LLM looks at the last ones (6 by default) and turns a question like "and what about that one?" into a standalone question. The step is skipped for the first question.
+- **Prompt:** chunks are numbered and passed as context. The system prompt asks the model to use only the context, to cite sources as `[1]` and to answer in the language of the question. Templates: `default`, `concise`, `detailed`, `bullets`, `quotes`, `custom`.
+- **Context budget:** history and chunks are fitted into the model's context window (`LLM_NUM_CTX`, 8192). Chunks that do not fit are reported in the `done` event. Older messages that fall outside the window are summarised by the LLM.
+- **Answer checks:** when the answer is complete, `[n]` markers are extracted (`used_sources`, `invalid_citations`) and numbers and codes in the answer are checked against the chunks (`warnings`). The checks never change the answer.
+- **"Not found" shortcut** (`no_answer_mode: "skip"`): when there are no chunks, or the best similarity is below the threshold, the LLM is not called.
+- **Conversation operations** (`/api/conversations`): regenerate (the old answer is kept as a version), edit a message, rename, pin, archive, text search, LLM-generated titles, Markdown/JSON export, persistent per-conversation options (document or collection filter).
+- **Feedback** (`/api/messages/{id}/feedback`, `/api/feedback`): like/dislike, reason tag, comment; disliked answers can be exported as JSONL in the evaluation set format.
+- **Robustness:** when Ollama is unreachable or a model is missing, the `error` event carries a `code` (`ollama_unreachable`, `model_not_found`, `timeout`). When the concurrency limit is reached the request waits in a queue and receives a `queue` event. If the client disconnects, the partial answer is saved and marked as interrupted.
 
-Sayısal denetimin sınırı: yalnızca "bu sayı ya da kod parçalarda hiç geçiyor mu" sorusuna bakar. Doğru sayının yanlış şeye atfedilmesini (14 ay yerine 4 ay) yakalayamaz.
+Limit of the number check: it only asks whether a number or code appears anywhere in the chunks. It cannot catch a correct number attached to the wrong thing.
 
-### Çalışma zamanı ayarları ve modeller
+### Runtime settings and models
 
-- **Ayarlar** (`/api/settings`): varsayılan `RagOptions` değerleri, sistem istemi şablonu ve cevap üretimi ayarları veritabanında durur, yeniden başlatmadan değişir. Öncelik sırası: `.env` → ayar → sohbetin kalıcı seçenekleri → istekteki `options` / `generation`. `GET /api/settings/schema` alanları türü, sınırları ve açıklamasıyla listeler; `RagOptions`'a eklenen alan kendiliğinden görünür.
-- **Modeller** (`/api/models`): indirilmiş modeller (boyut, aile, bağlam penceresi, bellekte mi, yaklaşık VRAM), indirme (ilerleme akışıyla), silme, varsayılan sohbet modeli. Embedding modeli buradan değiştirilemez.
+- **Settings** (`/api/settings`): default `RagOptions` values, the system prompt template and generation settings are stored in the database and change without a restart. Precedence: `.env` → setting → the conversation's persistent options → `options` / `generation` in the request. `GET /api/settings/schema` lists every field with its type, limits and description; a field added to `RagOptions` appears there automatically.
+- **Models** (`/api/models`): downloaded models (size, family, context window, loaded or not, approximate VRAM), download with a progress stream, delete, default chat model. The embedding model cannot be changed here.
 
-### İzleme (trace)
+### Tracing
 
-Her sohbet isteği `traces` tablosuna bir kayıt bırakır (`app/rag/tracing.py`): soru, aramada kullanılan (yeniden yazılmış) sorgu, çözülmüş seçenekler, model, üretilen cevabın `message_id` değeri, hata metni, bulunan parçalar (kimlik, vektör ve anahtar kelime sırası ile puanı, RRF puanı) ve aşama süreleri:
+Every chat request leaves a row in the `traces` table (`app/rag/tracing.py`): the question, the (rewritten) query used for retrieval, the resolved options, the model, the `message_id` of the answer, any error, the retrieved chunks (id, vector and keyword rank and score, RRF score) and the stage timings:
 
-| Süre | Ölçülen |
+| Timing | What it measures |
 |---|---|
-| `rewrite_ms` | sorgu yeniden yazma (yalnızca takip sorularında) |
-| `expand_ms` | sorgu genişletme (yalnızca `query_expansion` açıkken); üretilen sorgular `extra.expansion` içinde |
-| `embed_ms` | soru embedding'i (`keyword` modunda yok) |
-| `search_ms` | aday listeleri, birleştirme ve parça metinleri; kullanılan depo `extra.vector_store` içinde |
-| `rerank_ms` | reranker çağrısı (yalnızca `rerank` açıkken); sonucu `extra.rerank` içinde, parçalarda `rerank_score` ve `rerank_rank` |
-| `first_token_ms` | LLM isteğinin başından ilk token'a kadar |
-| `llm_ms` | LLM isteğinin başından cevabın sonuna kadar |
-| `total_ms` | tüm hat |
+| `rewrite_ms` | query rewriting (follow-up questions only) |
+| `expand_ms` | query expansion (only when enabled); generated queries are in `extra.expansion` |
+| `embed_ms` | question embedding (absent in `keyword` mode) |
+| `search_ms` | candidate lists, merging and chunk texts; the store used is in `extra.vector_store` |
+| `rerank_ms` | reranker call (only when enabled); result in `extra.rerank` |
+| `first_token_ms` | from the start of the LLM request to the first token |
+| `llm_ms` | from the start of the LLM request to the end of the answer |
+| `total_ms` | the whole pipeline |
 
-`GET /api/traces?limit=20&offset=0` yeniden eskiye bir sayfa döndürür (`{items, total, limit, offset}`; öğelerde parçalar yerine `hit_count` vardır). `GET /api/traces/{id}` parçalarıyla birlikte tek kaydı verir. `POST /api/traces/{id}/replay` bir izin sorusunu aynı ya da değiştirilmiş seçeneklerle yeniden çalıştırır. Sohbet silinince izleri de silinir.
+`GET /api/traces` returns a page, newest first. `GET /api/traces/{id}` returns one record with its chunks. `POST /api/traces/{id}/replay` re-runs a trace's question with the same or changed options. Deleting a conversation deletes its traces.
 
-`GET /api/stats` izlerden özet çıkarır: günlük soru sayısı, aşama gecikmelerinin p50/p95'i, model kullanımı, geri bildirim ve "bulunamadı" oranı.
+`GET /api/stats` summarises the traces: questions per day, p50/p95 of stage latencies, model usage, feedback and the "not found" rate.
 
-### Değerlendirme
+### Evaluation
 
-`eval/docs/` içinde 10 örnek belge, `eval/questions.jsonl` içinde 60 soru vardır. İlk 30 soru projenin ilk sürümünden kalır (belgelerde "dalga 0"); kalanı sonradan eklenen çok parçalı, çok belgeli ve cevabı belgelerde olmayan sorulardır. Her sorunun referans cevabı ve türü kayıtlıdır. İki şey ölçülür:
+`eval/docs/` holds 10 sample documents and `eval/questions.jsonl` holds 60 questions, each with a reference answer and a type. Two things are measured:
 
-- **Arama:** İsabet@1/@3/@K, MRR, nDCG, çok belgeli sorularda recall, parça düzeyinde "cevabı içeren parça geldi mi", aşama süreleri (p50/p95); hepsi soru türüne göre kırılımla.
-- **Cevap kalitesi:** referans cevaba göre doğruluk, bağlama sadakat, `[n]` atıflarının doğruluğu, cevapsız sorularda çekimser kalma, cevap dili. Sayılar ve kodlar kurala dayalı kontrol edilir; gerisi için yerel bir LLM hakemi kullanılır. Hakem 71 etiketli örnekle sınandı: doğruluk kararında uyum %96 (kappa 0,92), sadakat kararında %71 (kappa 0,40); yani sadakat kararına güvenilmemeli ([ayrıntı](docs/evaluation-baseline.md#hakem-güvenilirliği)).
+- **Retrieval:** Hit@1/@3/@K, MRR, nDCG, recall on multi-document questions, a chunk-level "did the chunk with the answer arrive" metric, and stage timings (p50/p95), all broken down by question type.
+- **Answer quality:** correctness against the reference answer, faithfulness to the context, accuracy of `[n]` citations, abstaining on unanswerable questions, answer language. Numbers and codes are checked by rules; a local LLM judge handles the rest.
 
-Kayıtlı çalıştırmalar, iki çalıştırmanın karşılaştırması ve deney matrisi API üzerinden de kullanılır (`/api/evaluation`); arayüzde ayrı bir sayfası vardır.
+Saved runs, comparison of two runs and experiment grids are also available through the API (`/api/evaluation`) and have their own page in the interface.
 
-- Soru biçimi, bayraklar, metriklerin tanımı ve sınırlar: [eval/README.md](eval/README.md)
-- Uç noktalar: [docs/api/evaluation.md](docs/api/evaluation.md)
+- Question format, flags, metric definitions and limits: [eval/README.md](eval/README.md)
+- Endpoints: [docs/api/evaluation.md](docs/api/evaluation.md)
 
-## Ölçüm sonuçları
+## Measured results
 
-Kaynak: [docs/evaluation-baseline.md](docs/evaluation-baseline.md) (26 Aralık 2026). Ortam: 10 belge, 30 parça (`CHUNK_SIZE=1200`), embedding `bge-m3`, cevap ve hakem modeli `gemma3:4b`, RTX 4070 Ti. Her satır tek çalıştırmadır; 1–2 soruluk farklar gürültü sayılmalıdır.
+Source: [docs/evaluation-baseline.md](docs/evaluation-baseline.md) and [docs/retrieval-experiments.md](docs/retrieval-experiments.md), measured on 26 December 2026. Setup: 10 documents, 30 chunks (`CHUNK_SIZE=1200`), `bge-m3` embeddings, RTX 4070 Ti. Every row is a single run; treat differences of one or two questions as noise.
 
-Özet:
+Summary:
 
-- Arama güçlü, darboğaz cevap modeli. Doğru belge 52 sorunun 52'sinde ilk 3 parçada; cevap ise cevaplanabilir 52 sorunun 39'unda doğru (%75).
-- Bağlam cevabı içerdiği halde cevabın yanlış olduğu soru: 10 / 49.
-- Atıflar zayıf: cevapların %88'i kaynak gösteriyor, ama atıf yalnızca %58'inde doğru parçayı işaret ediyor.
-- Hibrit arama ilk sürümde vektörden kötüydü; ağırlıklı RRF ile düzeldi. Bugün vektöre üstünlüğü 1 sorudur.
+- Retrieval is strong. The right document is in the top 3 chunks for all 52 questions that have an expected document.
+- The answer model was the bottleneck. With the default `gemma3:4b`, 45 of 60 answers are correct (75%); with a larger model and the same retrieval, 56–57 of 60.
+- Hybrid search was worse than vector search in the first version; weighted RRF fixed it.
+- The LLM judge is reliable for correctness and unreliable for faithfulness.
 
-### Arama (beklenen belgesi olan 52 soru, `top_k=6`)
+### Retrieval (52 questions with an expected document, `top_k=6`)
 
-| Mod | İsabet@1 | İsabet@6 | MRR | Cevabı içeren parça ilk 6'da |
+| Mode | Hit@1 | Hit@6 | MRR | Chunk with the answer in the top 6 |
 |---|---|---|---|---|
-| `hybrid` (varsayılan) | 50/52 (%96) | 52/52 | 0,981 | 49/52 (%94) |
-| `vector` | 49/52 | 52/52 | 0,971 | 49/52 (%94) |
-| `keyword` | 35/52 | 44/52 | 0,739 | 40/52 (%77) |
+| `hybrid` (default) | 50/52 (96%) | 52/52 | 0.981 | 49/52 (94%) |
+| `vector` | 49/52 | 52/52 | 0.971 | 49/52 (94%) |
+| `keyword` | 35/52 | 44/52 | 0.739 | 40/52 (77%) |
 
-`top_k`'yı büyütmenin kazancı belge değil parça düzeyindedir: cevabı içeren parça hibritte `top_k=3` ile %90, 6 ile %94, 12 ile %100 bağlama giriyor. Bunun cevap doğruluğuna etkisi ölçülmedi.
+A larger `top_k` helps at chunk level, not document level: in hybrid mode the chunk with the answer reaches the context in 90% / 94% / 100% of questions at `top_k` 3 / 6 / 12. Its effect on answer correctness has not been measured.
 
-### Hibrit arama: önce ve sonra (ilk 30 soru)
+### Hybrid search, before and after (first 30 questions)
 
-| Durum | Mod | İsabet@1 | İsabet@6 | MRR |
+| Version | Mode | Hit@1 | Hit@6 | MRR |
 |---|---|---|---|---|
-| İlk sürüm | `hybrid` (`rrf_k=60`, ağırlık 1:1) | 23/30 | 29/30 | 0,829 |
-| İlk sürüm | `vector` | 27/30 | 30/30 | 0,950 |
-| İlk sürüm | `keyword` | 19/30 | 24/30 | 0,700 |
-| Bugün | `hybrid` (`rrf_k=2`, anahtar kelime 0,3) | 28/30 | 30/30 | 0,967 |
-| Bugün | `vector` | 27/30 | 30/30 | 0,950 |
+| First | `hybrid` (`rrf_k=60`, weights 1:1) | 23/30 | 29/30 | 0.829 |
+| First | `vector` | 27/30 | 30/30 | 0.950 |
+| First | `keyword` | 19/30 | 24/30 | 0.700 |
+| Current | `hybrid` (`rrf_k=2`, keyword weight 0.3) | 28/30 | 30/30 | 0.967 |
+| Current | `vector` | 27/30 | 30/30 | 0.950 |
 
-İsabet@1 sütunu [docs/retrieval-experiments.md](docs/retrieval-experiments.md) içindeki aynı 30 soruluk ölçümden, diğer sütunlar taban çizgisi belgesinden alınmıştır.
+With `rrf_k=60` and equal weights, any chunk that appeared in both lists beat a chunk that was first in only one, so weak word matches pushed down the chunk that vector search had found correctly. The new weights were chosen on these 30 questions. On the 22 questions that were not used for tuning, hybrid and vector gave the same Hit@1. What is certain is that hybrid is no longer worse than vector.
 
-İlk sürümde hibrit, tek başına vektörden kötüydü. Nedeni `rrf_k=60` ve eşit ağırlıktı: iki listede de geçen her parça, tek listede birinci olan parçayı geçiyor, zayıf kelime eşleşmeleri vektörün doğru bulduğu parçayı aşağı itiyordu. `rrf_k=2` ve anahtar kelime ağırlığı 0,3 ile hibrit 23/30'dan 28/30'a çıktı. Yeni ağırlıklar bu 30 soruya bakılarak seçildi; ayar seçiminde kullanılmayan 22 soruda hibrit vektörle aynı İsabet@1'i verdi (ızgara ölçümünde ikisi de 17/22). Kesin olan, hibritin artık vektörden kötü olmadığıdır. Izgara araması ve soru bazında inceleme: [docs/retrieval-experiments.md](docs/retrieval-experiments.md).
+### Answer quality by answer model (60 questions, same retrieval)
 
-### Cevap kalitesi (60 soru, varsayılan yapılandırma)
-
-| Metrik | Değer |
-|---|---|
-| Doğruluk (cevapsız sorular dahil) | 45/60 (%75) |
-| Doğruluk (cevaplanabilir sorular) | 39/52 (%75) |
-| Hakem: bağlama sadık | 54/60 (%90) |
-| Kural: cevaptaki tüm sayılar bağlamda var | 60/60 (%100) |
-| Kaynak gösterilen cevaplar | 46/52 (%88) |
-| Atıf doğru parçayı gösteriyor | 30/52 (%58) |
-| Cevapsız sorularda çekimser kalma | 6/8 (%75) |
-| Cevaplanabilir soruda yersiz "bilgi yok" | 6/52 (%12) |
-| Cevap dili = soru dili | 58/58 (%100) |
-
-Hakem kararları (sadakat) doğrulanmamış sayılardır; kurala dayalı satırlar hakemden bağımsızdır. Soru türüne göre kırılım, hata türleri ve örnekler taban çizgisi belgesindedir. En zayıf türler kod/numara soruları (4/8), çok parçalı (3/5) ve çok belgeli (5/8) sorulardır.
-
-### Gecikme (aynı çalıştırma)
-
-| Aşama | p50 | p95 |
-|---|---|---|
-| Soru embedding'i | 61 ms | 1034 ms |
-| Veritabanı araması | 5 ms | 21 ms |
-| İlk token | 3,9 sn | 7,2 sn |
-| LLM (cevabın tamamı) | 7,9 sn | 26,0 sn |
-| Hattın tamamı | 8,2 sn | 26,1 sn |
-
-Bu süreler etkileşimli kullanımdakinden yüksektir: çalıştırma sırasında cevap ve hakem aynı modeli sırayla kullandı ve ekran kartı başka uygulamalarla paylaşımlıydı.
-
-### Arama deneyleri
-
-Kaynak: [docs/retrieval-experiments.md](docs/retrieval-experiments.md). Bu ölçümler `scripts/bench_retrieval.py` ile alındı. Bu tablo betiğin eski sayımıyla alındı: çok belgeli sorularda yalnızca tek beklenen belge sayılıyordu, bu yüzden hibrit burada 44/52, taban çizgisinde 50/52 görünür. Betik sonradan düzeltildi ve aynı yapılandırma yeni sayımla 50/52 verdi; aşağıdaki satırlar yeniden ölçülmedi. Yapılandırmalar arası farklar geçerlidir, mutlak sayılar taban çizgisiyle karşılaştırılmamalıdır.
-
-| Yapılandırma (52 soru, K=6) | İsabet@1 | MRR | Ek gecikme (p50) |
+| Metric | `gemma3:4b` (default) | `bonsai-2:9b` | `qwen3:8b` |
 |---|---|---|---|
-| `vector` | 43/52 | 0,913 | - |
-| `hybrid` (varsayılan) | 44/52 | 0,920 | - |
-| `hybrid` + reranker (10 / 20 / 30 aday) | 46/52 | 0,939 | 50 / 74 / 92 ms |
-| `keyword` + reranker | 41/52 | 0,833 | 51 ms |
-| `vector` + `multi_query` | 38/52 | 0,859 | ~600 ms |
-| `vector` + `hyde` | 43/52 | 0,913 | ~1200 ms |
+| Correct, all questions | 45/60 (75%) | 57/60 (95%) | 56/60 (93%) |
+| Correct, answerable questions | 39/52 | 49/52 | 48/52 |
+| Abstains on unanswerable questions | 6/8 | 8/8 | 8/8 |
+| Wrongly says "not in the documents" | 6/52 | 3/52 | 3/52 |
+| Citation points to the right chunk | 30/52 | 45/52 | 47/52 |
+| Context was right, answer was wrong | 10/49 | 0/49 | 1/49 |
 
-- **Reranker** İsabet@1'i 2–3 soru artırdı; aday sayısı bu kümede fark etmedi. Yaklaşık 1,6 GB VRAM ister. Masaüstü uygulamalarının 6 GB VRAM kullandığı durumda LLM ile birlikte 12 GB'ı aştığı için varsayılan kapalıdır. CPU üzerinde kullanılabilir hızda çalışmadı.
-- **Sorgu genişletme:** `multi_query` bu kümede zarar verdi, `hyde` nötr kaldı (dört soru kazandı, dört soru kaybetti). İkisi de soru başına bir LLM çağrısı ekler. Varsayılan kapalı.
-- **BM25** `ts_rank_cd`'ye karşı net bir kazanç getirmedi ve sorgusu yaklaşık 3 kat yavaş. Varsayılan `ts_rank_cd`.
-- **Qdrant:** aynı soruda iki depo aynı parçaları aynı benzerlik puanıyla döndürdü; Qdrant kapalıyken arama pgvector ile sürdü.
+- The small model's errors with correct context (wrong table row, an off-topic answer, an invented price) disappear with `bonsai-2:9b`.
+- The errors that remain with the larger models come from retrieval: the three wrong abstentions are the three questions whose answer chunk did not make the top 6.
+- The difference between the two larger models (57 vs 56) is not meaningful at this set size.
+- Latency was not compared: the baseline was measured while the GPU was shared with another project.
+- `gemma3:4b` stays the default. The other two models are not downloaded by `docker compose up`; pull them and select one on the Settings page or with `LLM_MODEL` to try them.
 
-### Ölçülmeyenler
+Other rule-based results for the default model: every number in every answer appears in the context (60/60), and the answer language matches the question language (58/58).
 
-- Reranker, sorgu genişletme, `top_k` ve parçalama stratejisinin **cevap** doğruluğuna etkisi (yalnızca arama metrikleri var).
-- Aynı yapılandırmanın tekrarlı çalıştırmalardaki dağılımı.
-- Daha büyük bir cevap modeliyle karşılaştırma.
-- pgvector ile Qdrant'ın isabet, MRR ve gecikme karşılaştırması; HNSW parametrelerinin etkisi. Betikler hazır, sonuç tablosu alınmadı.
-- `code_boost`'un değerlendirme kümesindeki etkisi.
+### Judge reliability
 
-### Ölçümü yeniden çalıştırma
+The judge (`gemma3:4b`) was checked against 71 labelled examples: 59 real answers and 12 answers with a deliberately changed number.
 
-Örnek belgeler yüklü olmalıdır ([İlk deneme](#ilk-deneme)). Önce PowerShell'in Docker'a UTF-8 göndermesini sağlayın; bu satır olmadan Windows PowerShell 5.1 Türkçe harfleri `?` olarak gönderir:
+| Decision | Agreement | Cohen's kappa |
+|---|---|---|
+| Correctness (correct / not correct) | 96% | 0.92 |
+| Faithfulness to the context | 71% | 0.40 |
+
+The faithfulness decision should not be trusted: the judge accepted 5 of 16 answers with a wrong number as supported, and rejected 7 plain "not in the documents" answers. The labels were assigned by the model that maintains this project, not by a person, and the judge's verdict was visible while labelling correctness, which may inflate the 96%. Details: [docs/evaluation-baseline.md](docs/evaluation-baseline.md#hakem-güvenilirliği).
+
+### Retrieval experiments
+
+Source: [docs/retrieval-experiments.md](docs/retrieval-experiments.md).
+
+Vector stores (52 questions):
+
+| Configuration | Hit@1 | MRR | Search p50 / p95 |
+|---|---|---|---|
+| pgvector, hybrid | 50/52 | 0.981 | 3.0 / 5.2 ms |
+| Qdrant, hybrid (RRF in the application) | 50/52 | 0.981 | 4.3 / 6.1 ms |
+| Qdrant, native hybrid | 43/52 | 0.901 | 5.7 / 8.0 ms |
+
+- Both stores return the same ranking. Qdrant's own hybrid is worse because its server-side RRF is unweighted.
+- Qdrant first measured about 45 ms slower. The cause was on the client side: Qdrant writes a gzip response in two segments and the client waited on TCP delayed ACK. The client now asks for an uncompressed response.
+- HNSW on 10,000 synthetic vectors (`scripts/bench_hnsw.py`): a full scan in pgvector takes 24 ms; with `m=16`, `ef_search=40` recall is 1.000 at about 0.9 ms. Qdrant with the same parameters: recall 0.999 at about 2.2 ms. On the 30-chunk evaluation set `ef_search` changes nothing.
+
+Reranker and query expansion. These rows were measured before the benchmark script was fixed to count multi-document questions the way `scripts/eval.py` does, so the absolute numbers are about 6 questions lower than the tables above (hybrid shows 44/52 here and 50/52 there). The differences between rows are valid.
+
+| Configuration (52 questions, K=6) | Hit@1 | MRR | Added latency (p50) |
+|---|---|---|---|
+| `vector` | 43/52 | 0.913 | - |
+| `hybrid` (default) | 44/52 | 0.920 | - |
+| `hybrid` + reranker (10 / 20 / 30 candidates) | 46/52 | 0.939 | 50 / 74 / 92 ms |
+| `vector` + `multi_query` | 38/52 | 0.859 | ~600 ms |
+| `vector` + `hyde` | 43/52 | 0.913 | ~1200 ms |
+
+- **Reranker:** +2 questions at Hit@1; the number of candidates made no difference on this set. It needs about 1.6 GB of VRAM and was not usable on CPU, so it is off by default.
+- **Query expansion:** `multi_query` hurt on this set and `hyde` was neutral. Both add one LLM call per question. Off by default.
+- **BM25** brought no clear gain over `ts_rank_cd` and its query is about 3 times slower.
+
+### Not measured
+
+- The effect of the reranker, query expansion, `top_k` and the chunking strategy on **answer** correctness (only retrieval metrics exist).
+- The spread of repeated runs of the same configuration.
+- A different embedding model.
+- The effect of `code_boost` on the evaluation set as a separate experiment.
+
+### Re-running the measurements
+
+The sample documents must be uploaded (see [First try](#first-try)). First make PowerShell send UTF-8 to Docker; without this line Windows PowerShell 5.1 sends Turkish letters as `?`:
 
 ```powershell
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 ```
 
-Yalnızca arama (LLM çağrılmaz):
+Retrieval only (the LLM is not called):
 
 ```powershell
 Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval
 ```
 
-Betik `--mode {hybrid,vector,keyword}` ve `--top-k N` seçeneklerini alır. Cevap kalitesini de ölçmek için `--answers` ekleyin. Taban çizgisi çalıştırması (60 soru, hakemle) bu makinede yaklaşık 30 dakika sürdü:
+Add `--answers` to measure answer quality as well. The baseline run (60 questions with the judge) took about 30 minutes on this machine:
 
 ```powershell
 Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval --answers
 ```
 
-Herhangi bir `RagOptions` alanı `--option rerank=true` biçiminde verilir. `--grid mode=hybrid,vector --grid top_k=3,6` bir deney matrisi çalıştırıp tek tabloda özetler. `--scope` aramayı değerlendirme belgeleriyle sınırlar (veritabanında başka belgeler varsa gerekir). `--save` sonuçları veritabanına yazar. Taban çizgisini üreten tam komutlar [docs/evaluation-baseline.md](docs/evaluation-baseline.md) sonundadır.
+Useful flags: `--mode {hybrid,vector,keyword}`, `--top-k N`, `--option rerank=true` for any `RagOptions` field, `--grid mode=hybrid,vector --grid top_k=3,6` for an experiment grid, `--scope` to restrict retrieval to the evaluation documents (needed when other documents are in the database), `--save` to store the results. The exact commands behind the baseline are at the end of [docs/evaluation-baseline.md](docs/evaluation-baseline.md).
 
-## Testler
+## Tests
 
-Host'ta Python gerekmez; testler backend imajının içinde çalışır.
+Tests run inside the backend image; Python is not needed on the host.
 
-Birim testleri ve lint (veritabanı, Ollama ve GPU gerektirmez; GitHub Actions'ta her push ve pull request'te de çalışır, bkz. `.github/workflows/ci.yml`):
+Unit tests and lint (need no database, Ollama or GPU; also run by GitHub Actions on every push and pull request, see `.github/workflows/ci.yml`):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\unit.ps1
 ```
 
-Uçtan uca smoke testi (servisler çalışıyor olmalı; kendi yüklediği belge ve sohbetleri siler, backend'i bir kez yeniden başlatır):
+End-to-end smoke test (the services must be running; it deletes the documents and conversations it creates and restarts the backend once):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tests\smoke.ps1
 ```
 
-Sohbet alanının uçtan uca kontrolleri (gerçek LLM çağrıları yapar, birkaç dakika sürer; açtığı sohbetleri siler, değiştirdiği ayarları geri yükler, backend'i yeniden başlatmaz). `SMOKE_PULL_MODEL` verilirse model indirme ve silme de denenir:
+End-to-end checks for chat (makes real LLM calls and takes a few minutes; deletes the conversations it opens and restores the settings it changes):
 
 ```powershell
 docker compose run --rm --no-deps -T -e API_URL=http://backend:8000 -v "${PWD}\tests:/tests" backend python /tests/smoke_chat.py
 ```
 
-Diğer alanların uçtan uca betikleri de hedef adresi `API_URL` ortam değişkeninden okur: `tests/smoke_ingestion.py` (belge işleme), `tests/smoke_retrieval.py` (arama; reranker ve Qdrant ayaktaysa onları da dener), `tests/smoke_evaluation.py` (değerlendirme API'si). Her betiğin başında ne yüklediği ve neyi sildiği yazılıdır.
+The other areas have their own scripts that read the target address from `API_URL`: `tests/smoke_ingestion.py`, `tests/smoke_retrieval.py` (also exercises the reranker and Qdrant when they are up) and `tests/smoke_evaluation.py`. Each script states at the top what it uploads and what it deletes.
 
-## Model değiştirme
+## Changing models
 
-Modeller `.env` dosyasından seçilir.
+Models are selected in `.env`.
 
-### Cevap modeli
+### Answer model
 
-`LLM_MODEL` değerini değiştirin (ör. 12 GB VRAM boşsa `gemma3:12b`), sonra:
+Change `LLM_MODEL`, then:
 
 ```powershell
 docker compose up -d
 ```
 
-Yeni model indirilir. Veritabanına dokunmak gerekmez.
+The new model is downloaded. The database is not affected.
 
-Yeniden başlatmadan da değiştirilebilir: `POST /api/models/pull` modeli indirir, `PUT /api/models/default` varsayılan yapar (ayar veritabanında durur ve `LLM_MODEL` değerinin önüne geçer); tek bir istek için `options.model` yeterlidir. `GET /api/health` cevabındaki `llm_model` ve `llm_ready` alanları yalnızca `LLM_MODEL` değerine bakar.
+It can also be changed without a restart: `POST /api/models/pull` downloads a model and `PUT /api/models/default` makes it the default (the setting is stored in the database and takes precedence over `LLM_MODEL`). For a single request, `options.model` is enough. The `llm_model` and `llm_ready` fields of `GET /api/health` only reflect `LLM_MODEL`.
 
-### Embedding modeli
+If the model does not fit in VRAM, Ollama moves part of it to the CPU and answers become very slow.
 
-Farklı modellerin vektörleri birbiriyle karşılaştırılamaz ve vektör boyutu tablo şemasına yazılır. Bu yüzden `EMBED_MODEL` değişince `EMBED_DIM` yeni modelin boyutu yapılmalı, veritabanı sıfırlanmalı ve belgeler yeniden yüklenmelidir.
+### Embedding model
 
-Yalnızca veritabanını ve yüklenen dosyaları silmek (indirilen modeller kalır):
+Vectors from different models cannot be compared, and the vector dimension is part of the table schema. When `EMBED_MODEL` changes, set `EMBED_DIM` to the new model's dimension, reset the database and upload the documents again.
+
+To delete only the database and the uploaded files (downloaded models are kept):
 
 ```powershell
 docker compose down
@@ -406,157 +423,36 @@ docker volume rm ragllm_pgdata ragllm_uploads
 docker compose up -d
 ```
 
-`docker compose down -v` de çalışır ama modelleri de siler, hepsi yeniden indirilir. Her iki yol da belgeleri ve sohbet geçmişini kalıcı olarak siler.
+`docker compose down -v` also works but deletes the models too. Both ways permanently delete the documents and the chat history.
 
-Qdrant kullanıyorsanız koleksiyonu da yeniden kurun (`POST /api/vector-stores/qdrant/rebuild`): var olan koleksiyon eski vektör boyutuyla kalır.
+If you use Qdrant, rebuild its collection as well (`POST /api/vector-stores/qdrant/rebuild`); the existing collection keeps the old vector dimension.
 
-## Sorun giderme
+## Troubleshooting
 
-| Belirti | Olası neden ve çözüm |
+| Symptom | Likely cause and fix |
 |---|---|
-| `ollama` başlamıyor, `could not select device driver "nvidia"` | Docker GPU'yu göremiyor. NVIDIA sürücüsünü ve WSL2 arka ucunu kontrol edin. GPU'suz denemek için `docker-compose.yml` içinde `ollama` servisindeki `deploy:` bloğunu kaldırın (çok yavaşlar). `reranker` servisi de GPU ayırır; kullanmayacaksanız başlatmayın. |
-| Cevaplar çok yavaş | `docker compose exec ollama ollama ps` çıktısında modelin GPU'da mı CPU'da mı çalıştığına bakın. VRAM yetmiyorsa daha küçük model seçin. |
-| `model "..." not found` | İndirme bitmemiş ya da başarısız. `docker compose logs ollama-pull`; gerekirse `docker compose up -d ollama-pull`. |
-| `port is already allocated` | `.env` içinde ilgili `*_PORT` değerini değiştirin. `BACKEND_PORT` değişirse arayüz için `docker compose up -d --build` gerekir. |
-| Belge `failed` durumunda | Hata metni belge kaydında görünür (`GET /api/documents`). Ayrıntı için `docker compose logs backend`. |
-| `... boyutlu vektör üretiyor, ancak EMBED_DIM=...` | `EMBED_DIM` yanlış; düzeltip veritabanını sıfırlayın (bkz. "Model değiştirme"). |
-| Sonuçlarda aynı parça iki kez çıkıyor | Aynı dosya `on_duplicate=allow` ile ya da kopya tespitinden önce iki kez yüklenmiş; birini silin. (`content_hash` alanı aynı olan belgeler kopyadır.) |
-| OCR sonucu bozuk | Taramanın çözünürlüğü düşük ya da sayfa eğik olabilir. PDF sayfasında 50 karakterden fazla (bozuk) bir metin katmanı varsa OCR hiç çalışmaz. |
-| Kod değiştirdim, etkisi yok | Kod imaja kopyalanır: `docker compose up -d --build`. |
-| Yeni uç nokta 404 veriyor | Router modülü içe aktarılamamış olabilir. `GET /api/health` cevabındaki `router_errors` alanına ve `docker compose logs backend` çıktısına bakın. |
-| Backend açılmıyor, `... uygulanamadı` | Bir migration hata vermiş; yalnızca o dosya geri alınır. Dosyayı düzeltip `docker compose up -d --build backend`. |
-| `POSTGRES_PASSWORD` değiştirdim, bağlanamıyor | Parola yalnızca volume ilk oluşturulurken uygulanır; veritabanını sıfırlayın. |
-| `rerank=true` verdim, sıra değişmedi | Reranker servisi kapalı olabilir; arama onsuz tamamlanır. İzdeki `extra.rerank` alanına ya da `GET /api/search/config` cevabındaki `reranker.available` değerine bakın. |
+| `ollama` does not start, `could not select device driver "nvidia"` | Docker cannot see the GPU. Check the NVIDIA driver and the WSL2 backend. To try without a GPU, remove the `deploy:` block of the `ollama` service in `docker-compose.yml` (much slower). The `reranker` service also reserves the GPU; do not start it if you do not need it. |
+| Answers are very slow | Check `docker compose exec ollama ollama ps` to see whether the model runs on the GPU or the CPU. Choose a smaller model if VRAM is short. |
+| `model "..." not found` | The download has not finished or failed. See `docker compose logs ollama-pull`; run `docker compose up -d ollama-pull` if needed. |
+| `port is already allocated` | Change the relevant `*_PORT` value in `.env`. If `BACKEND_PORT` changes, the interface needs `docker compose up -d --build`. |
+| A document is in the `failed` state | The error text is on the document record (`GET /api/documents`). See `docker compose logs backend` for details. |
+| Embedding dimension does not match `EMBED_DIM` | `EMBED_DIM` is wrong; fix it and reset the database (see [Changing models](#changing-models)). |
+| The same chunk appears twice in results | The same file was uploaded twice with `on_duplicate=allow`; delete one. Documents with the same `content_hash` are duplicates. |
+| OCR output is garbled | The scan resolution may be low or the page skewed. If a PDF page has a (broken) text layer longer than 50 characters, OCR does not run at all. |
+| Code changes have no effect | Code is copied into the image: `docker compose up -d --build`. |
+| A new endpoint returns 404 | The router module may have failed to import. Check `router_errors` in `GET /api/health` and `docker compose logs backend`. |
+| The backend does not start after a migration error | Only the failing migration is rolled back. Fix the file and run `docker compose up -d --build backend`. |
+| Changed `POSTGRES_PASSWORD`, cannot connect | The password is applied only when the volume is first created; reset the database. |
+| `rerank=true` changes nothing | The reranker service may be down; retrieval completes without it. Check `extra.rerank` in the trace or `reranker.available` in `GET /api/search/config`. |
+| Docker memory keeps growing during long runs | Ollama's runner keeps a prompt cache in host RAM. It is capped at 512 MB here through `OLLAMA_CACHE_RAM_MB` in `.env`. |
 
-## Denenecekler
+## Extending the project
 
-Her deneyde **tek bir şeyi** değiştirin, `eval` betiğini çalıştırın, sonucu not edin. Küme küçük olduğu için varsayılan `TOP_K=6` ile belge düzeyindeki isabet tavandadır; karşılaştırmaları `--top-k 1` ve `--top-k 3` ile ve parça düzeyindeki metrikle de yapın:
+Rule: **add a new file, and add at most one line to a shared file.**
 
-```powershell
-Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval --top-k 3
-```
+### New endpoint
 
-Aşağıda "Beklenen" başlığı altında yazanlar hipotezdir, ölçülmüş sonuç değildir. Tahmininizi önce yazın, sonra ölçün. Ölçülmüş olanlar ayrıca belirtilmiştir.
-
-### 1. Parça boyutu ve strateji (ölçülmedi)
-
-Tek tek belgelerde denemek için silip yüklemek gerekmez: `POST /api/documents/{id}/reindex` gövdesinde `strategy`, `chunk_size`, `chunk_overlap` verin (toplu: `POST /api/documents/reindex` ve `document_ids`). Sonucu `GET /api/documents/{id}/stats` ve `/chunks` ile inceleyin. Değerlendirme belgelerini yeniden indekslemek taban çizgisini değiştirir; karşılaştırma yapacaksanız önce ölçün.
-
-**Değiştirin:** `.env` içinde `CHUNK_SIZE` (400, 800, 1200, 2400) ve `CHUNK_OVERLAP` (0, 200, 400). Sonra `docker compose up -d` çalıştırın, tüm belgeleri silip yeniden yükleyin (`.env` değerleri yalnızca ayar verilmeyen yüklemelerde kullanılır):
-
-```powershell
-(Invoke-RestMethod http://localhost:8000/api/documents) | ForEach-Object { Invoke-RestMethod -Method Delete "http://localhost:8000/api/documents/$($_.id)" }
-```
-
-Bu komut veritabanındaki **tüm** belgeleri siler.
-
-**Ölçün:** İsabet@1, MRR, "cevabı içeren parça" oranı, belge başına parça sayısı (`chunk_count`) ve `--answers` ile cevap doğruluğu.
-
-**Beklenen:** Küçük parçalar daha keskin eşleşir ama bağlamı böler (başlık bir parçada, sayı ötekinde kalır). Büyük parçalarda vektör birçok konunun ortalamasına dönüşür. Belge düzeyindeki isabet bölünmüş cevapları göstermez; parça düzeyindeki metriğe bakın.
-
-### 2. `TOP_K` (arama ölçüldü, cevap etkisi ölçülmedi)
-
-**Ölçülen:** belge düzeyinde isabet `top_k=3`'te de tam. Cevabı içeren parçanın bağlama girme oranı hibritte 3 / 6 / 12 için %90 / %94 / %100 ([docs/evaluation-baseline.md](docs/evaluation-baseline.md)).
-
-**Değiştirin:** 1, 3, 6, 12 (`--top-k N` ile ölçüm; sohbette istek başına `options.top_k`, kalıcı olarak `.env` içinde `TOP_K` ve `docker compose up -d`).
-
-**Ölçün:** `--answers` ile cevap doğruluğu, cevap süresi, cevaptaki yanlış veya ilgisiz bilgi.
-
-**Beklenen:** Cevap kalitesi bir noktadan sonra ilgisiz parçalar yüzünden düşebilir ve küçük model yavaşlar. Büyük `TOP_K` ve büyük parçalar birlikte `LLM_NUM_CTX=8192` sınırını zorlar. Sohbette sığmayan parçalar bağlam bütçesi tarafından atılır ve `done` olayında bildirilir; `eval` betiği bağlam bütçesi uygulamaz.
-
-### 3. Yalnızca vektör, yalnızca anahtar kelime, hibrit (ölçüldü)
-
-Sonuçlar [Ölçüm sonuçları](#ölçüm-sonuçları) bölümündedir. Kısaca: ilk sürümün eşit ağırlıklı hibriti vektörden kötüydü; ağırlıklı RRF ile bu düzeldi. Soru bazında görülenler:
-
-- Anahtar kelime araması ilk 30 sorunun 6'sında doğru belgeyi ilk 6 parçaya sokamıyor; hepsi farklı kelimelerle ya da başka dilde sorulmuş sorular ("Aldığım cihazdan vazgeçtim, paramı ne zaman kartımda görürüm?", "My work laptop was stolen...": belge Türkçe). `MK-DIN35`, `MK-SEC-2026-014` gibi kodlarda ise 1. sırada.
-- Eski hibrit bu sorularda zayıf anahtar kelime eşleşmelerine de tam sıra puanı veriyordu: vektörün 1. sırada bulduğu sorular hibritte 2–5. sıraya düşüyor, biri ("How many days per week can office staff work from home?") ilk 6'dan çıkıyordu.
-- Hibritin kazandığı yer kodlar: `MK-SEC-2026-014 hangi sürümde giderildi?` ve "Ekip planının aylık ücreti nedir?" vektörde 2., hibritte 1. sırada.
-
-Mod `eval` betiğinde `--mode` ile, `POST /api/search` gövdesinde `"mode"` ile, sohbette `"options": {"mode": "..."}` ile seçilir:
-
-```powershell
-Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval --mode vector --top-k 3
-```
-
-Kendi ağırlıklarınızı denemek için (`rrf_k=60, keyword_weight=1` ilk sürümün davranışını verir):
-
-```powershell
-Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.bench_retrieval --preset modes --config "deneme:rrf_k=10,keyword_weight=0.5"
-```
-
-### 4. HNSW parametreleri (ölçülmedi)
-
-İndeks varsayılan ayarlarla kurulur (`m=16`, `ef_construction=64`; sorguda `hnsw.ef_search=40`). Veritabanına bağlanın:
-
-```powershell
-docker compose exec postgres psql -U ragllm -d ragllm
-```
-
-**Değiştirin:**
-
-```sql
-DROP INDEX chunks_embedding_idx;
-CREATE INDEX chunks_embedding_idx ON chunks USING hnsw (embedding vector_cosine_ops) WITH (m = 8, ef_construction = 32);
-ALTER DATABASE ragllm SET hnsw.ef_search = 100;
-```
-
-`ef_search` yeni bağlantılarda geçerli olur: `docker compose restart backend`. İstek başına da verilebilir (`options.ef_search`; pgvector ve Qdrant için). İndeks parametreleri `GET /api/vector-stores` cevabında görünür.
-
-**Ölçün:** İndeksin kullanılıp kullanılmadığı ve süre:
-
-```sql
-EXPLAIN ANALYZE SELECT id FROM chunks ORDER BY embedding <=> (SELECT embedding FROM chunks LIMIT 1) LIMIT 30;
-```
-
-**Beklenen:** Bu küçük kümede PostgreSQL büyük olasılıkla indeksi hiç kullanmaz (sıralı tarama daha ucuzdur) ve ölçümler değişmez. Bu da bir derstir. Etkiyi görmek için `SET enable_seqscan = off;` ile indeksi zorlayın ya da on binlerce parça yükleyin; sonuçları indekssiz (tam) aramayla karşılaştırıp recall hesaplayın. `ef_search` artınca recall ve süre artar.
-
-**Hazır araç:** `scripts/bench_hnsw.py` asıl tabloya dokunmadan 10.000 sentetik vektörle `m`, `ef_construction`, `ef_search` değerlerini iki depoda tarar (recall@10, p50/p95 gecikme, indeks kurma süresi):
-
-```powershell
-docker compose exec -T backend python -m scripts.bench_hnsw
-```
-
-Bu betiğin sonuç tablosu henüz alınmadı ([docs/retrieval-experiments.md](docs/retrieval-experiments.md), bölüm 6).
-
-### 5. Farklı embedding modeli (ölçülmedi)
-
-**Değiştirin:** `EMBED_MODEL` ve `EMBED_DIM`, ardından veritabanını sıfırlayın (bkz. "Model değiştirme"). Örnekler: `nomic-embed-text` (768), `mxbai-embed-large` (1024). Boyutu model sayfasından doğrulayın.
-
-**Ölçün:** İsabet@1 ve MRR; özellikle Türkçe sorular ve diller arası sorular; yükleme süresi.
-
-**Beklenen:** Bu iki model İngilizce ağırlıklıdır, Türkçe ve diller arası sorularda `bge-m3`'ün gerisinde kalmaları olasıdır. Bazı modeller sorgu ve belge için özel önek ister (`nomic-embed-text`: `search_query:` / `search_document:`); kod bunları eklemez, sonucu yorumlarken hesaba katın. Farkı net görmek için "yalnızca vektör" modunu kullanın.
-
-### 6. Reranker ve sorgu genişletme (arama ölçüldü, cevap etkisi ölçülmedi)
-
-**Ne eklendi:** `reranker` servisi (`BAAI/bge-reranker-v2-m3`, Hugging Face text-embeddings-inference, GPU) ve `app/rag/rerank.py` aşaması. İstek başına `options.rerank`, kalıcı olarak `.env` içinde `RERANK=true`. Sorgu genişletme `options.query_expansion` ile açılır. Sayılar [Arama deneyleri](#arama-deneyleri) tablosundadır.
-
-**Görülen:** reranker İsabet@1 ve MRR'yi iyileştirdi (+2–3 soru). Aday sayısı bu kümede fark etmedi. Aday kümesinde olmayan belge geri gelmedi (`keyword` + reranker İsabet@6'da 46/52'de kaldı). Ayrıntı: [docs/retrieval-experiments.md](docs/retrieval-experiments.md), bölüm 4 ve 5.
-
-**Sıradaki:** aynı yapılandırmaları `--answers` ile çalıştırıp cevap doğruluğuna ve atıf doğruluğuna etkisine bakın. Belge düzeyindeki isabet, reranker'ın asıl işini (doğru parçayı öne almak) göstermez.
-
-### 7. pgvector yanında Qdrant (çalışıyor, karşılaştırma ölçülmedi)
-
-**Ne eklendi:** `qdrant` servisi ve `app/vectorstores/` altında ortak bir arayüz (`VectorStore`) ile iki uygulama. Depo `VECTOR_STORE` ayarıyla ya da istek başına `options.vector_store` ile seçilir. PostgreSQL doğruluk kaynağı olarak kalır; belge işleme kodu Qdrant'ı bilmez. `chunks` tablosundaki tetikleyici `NOTIFY` gönderir, backend dinler ve kimlik karşılaştırarak Qdrant'ı eşitler (belge silinince noktaları da silinir; embedding yeniden hesaplanmaz). Elle: `POST /api/vector-stores/qdrant/sync` ve `/rebuild`. Qdrant'ta her parça yoğun vektörün yanında BM25 ağırlıklı seyrek vektör de taşır; `options.native_hybrid=true` ile birleştirmeyi Qdrant'ın kendisi yapar.
-
-**Doğrulanan:** aynı soruda iki depo aynı parçaları aynı benzerlik puanıyla döndürüyor; Qdrant'ın seyrek araması PostgreSQL'deki BM25 sorgusuyla aynı puanı veriyor; Qdrant kapalıyken arama pgvector ile sürüyor.
-
-**Ölçülmeyen:** iki deponun aynı sorularla isabet, MRR ve p50/p95 gecikme karşılaştırması. Betikler hazır (`scripts/bench_retrieval.py --preset stores --preset ef`, `scripts/bench_hnsw.py`); komutlar ve beklentiler [docs/retrieval-experiments.md](docs/retrieval-experiments.md), bölüm 6'da.
-
-**Beklenen:** Aynı embedding ve aynı mesafe ölçüsüyle bu boyutta sonuçlar aynıdır. Asıl fark işletimdedir: filtreleme, hibrit aramanın nasıl kurulduğu ve iki veri deposunu tutarlı tutma yükü.
-
-### 8. Daha büyük cevap modeli (ölçülmedi)
-
-Taban çizgisinde darboğaz cevap modelidir: bağlam doğru olduğu halde 10 soruda cevap yanlış ve atıf cevapların yalnızca %58'inde doğru parçayı gösteriyor. `--option model=gemma3:12b --answers` ile aynı ölçümü tekrarlayın (model önce indirilmiş olmalı). VRAM yetmezse Ollama modeli kısmen CPU'ya taşır ve süreler anlamını yitirir.
-
-Bu ölçüldü: aynı arama ile `bonsai-2:9b` 57/60 (%95), `qwen3:8b` 56/60 (%93), varsayılan `gemma3:4b` 45/60 (%75) doğru cevap verdi (tek çalıştırma; [ayrıntı](docs/evaluation-baseline.md#cevap-modeli-karşılaştırması)). Büyük modellerde kalan hatalar, cevabı içeren parçanın ilk 6'ya girmediği sorulardır.
-
-## Yeni özellik ekleme
-
-Kural: **yeni dosya aç, ortak dosyaya en fazla bir satır ekle.**
-
-### Yeni uç nokta
-
-`app/routers/` altına yeni bir dosya açın; `app/main.py` dosyasına dokunmayın, klasördeki her modül kendiliğinden yüklenir.
+Create a file under `app/routers/`. Do not touch `app/main.py`; every module in the folder is loaded automatically.
 
 ```python
 # app/routers/counts.py
@@ -564,7 +460,7 @@ from fastapi import APIRouter
 
 from .. import db
 
-router = APIRouter(prefix="/api/counts", tags=["sayılar"])
+router = APIRouter(prefix="/api/counts", tags=["counts"])
 
 
 @router.get("")
@@ -572,36 +468,46 @@ async def counts():
     return await db.fetch_one("SELECT count(*) AS documents FROM documents")
 ```
 
-- Modül `router` adında bir `APIRouter` tanımlamalıdır. İsteğe bağlı `async def startup()` ve `async def shutdown()` fonksiyonları açılışta ve kapanışta çağrılır (veritabanı havuzu açıldıktan ve migration'lar uygulandıktan sonra).
-- Adı `_` ile başlayan modüller yüklenmez (yardımcı kod için).
-- Modül içe aktarılamazsa API yine açılır; hata loglanır ve `GET /api/health` cevabındaki `router_errors` alanında görünür.
-- Var olan uç noktaların alanlarını kaldırmayın ya da anlamını değiştirmeyin; alan eklemek serbesttir.
+- The module must define an `APIRouter` named `router`. Optional `async def startup()` and `async def shutdown()` functions are called at startup and shutdown, after the database pool is open and migrations are applied.
+- Modules whose name starts with `_` are not loaded (use them for helpers).
+- If a module fails to import, the API still starts; the error is logged and shown in `router_errors` of `GET /api/health`.
+- Do not remove fields from existing endpoints or change their meaning. Adding fields is fine.
 
-### Veritabanı değişikliği
+### Database change
 
-`app/migrations/` altına `NNNN_ad.sql` adında yeni bir dosya ekleyin (dört rakam, küçük harf ve alt çizgi). Dosyalar açılışta numara sırasıyla, her biri kendi transaction'ında ve yalnızca bir kez uygulanır; uygulananlar `schema_migrations` tablosunda tutulur.
+Add a file named `NNNN_name.sql` under `app/migrations/` (four digits, lower case and underscores). Files are applied at startup in number order, each in its own transaction and only once; applied files are recorded in `schema_migrations`.
 
-Numara aralıkları (çakışmayı önlemek için alan başına ayrılmıştır; aynı numarayı iki dosya kullanırsa uygulama açılmaz):
+Number ranges are reserved per area to avoid clashes. If two files use the same number, the application does not start.
 
-| Aralık | Alan |
+| Range | Area |
 |---|---|
-| 0001–0009 | iskelet |
-| 0010–0019 | arama |
-| 0020–0029 | belge işleme |
-| 0030–0039 | değerlendirme |
-| 0040–0049 | sohbet / ürün |
-| 0050+ | genel |
+| 0001–0009 | skeleton |
+| 0010–0019 | retrieval |
+| 0020–0029 | document processing |
+| 0030–0039 | evaluation |
+| 0040–0049 | chat / product |
+| 0050+ | general |
 
-- Uygulanmış bir dosyayı değiştirmeyin; yeni dosya açın. (Değiştirilirse açılışta uyarı loglanır, dosya yeniden çalışmaz.)
-- Dosyayı tekrar çalıştırılabilir yazın (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`) ve var olan veriyi silmeyin.
-- Sıra, "en son uygulanandan büyük olanlar" değildir: `0020` uygulanmışken sonradan eklenen `0012` de uygulanır. Bu yüzden başka bir alanın migration'ına bağımlı olmayın.
-- Vektör boyutu için `__EMBED_DIM__` yer tutucusunu kullanın. `CREATE INDEX CONCURRENTLY` kullanılamaz (transaction içinde çalışmaz).
+- Do not edit an applied file; add a new one. An edited file logs a warning at startup and is not run again.
+- Write files so they can be re-run (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`) and never delete existing data.
+- The order is not "everything above the last applied number": if `0020` is applied and `0012` is added later, `0012` is applied too. Do not depend on another area's migration.
+- Use the `__EMBED_DIM__` placeholder for the vector dimension. `CREATE INDEX CONCURRENTLY` cannot be used because it does not run inside a transaction.
 
-### RAG hattına aşama
+### New pipeline stage
 
-1. `app/rag/` altında yeni bir dosyada `async def stage(ctx: RagContext) -> None` yazın. Aşama `ctx.query`, `ctx.queries`, `ctx.hits` alanlarını okuyup değiştirir; kendi seçeneği kapalıysa hiçbir şey yapmadan döner.
-2. Süreyi `with ctx.trace.span("ad"):` ile ölçün (ize `ad_ms` olarak yazılır); ek veriyi `ctx.trace.extra["ad"]` içine koyun. Parçalara eklediğiniz sayısal alanlar (ör. `rerank_score`) ize kendiliğinden yazılır. Bunlar için migration gerekmez.
-3. Fonksiyonu `app/rag/pipeline.py` içindeki `RETRIEVAL_STAGES` listesinde doğru sıraya ekleyin. Liste sohbette, `POST /api/search` içinde ve `eval` betiğinde aynı şekilde çalışır; yeni aşama hemen ölçülebilir.
-4. Yeni bir ayar gerekiyorsa `RagOptions` sınıfına, varsayılanı eski davranışı koruyan bir alan ekleyin. Alan `POST /api/chat` gövdesindeki `options` içinde kendiliğinden kabul edilir, ize yazılır ve ayar şemasında görünür.
+1. In a new file under `app/rag/`, write `async def stage(ctx: RagContext) -> None`. A stage reads and changes `ctx.query`, `ctx.queries` and `ctx.hits`, and returns without doing anything when its own option is off.
+2. Measure its time with `with ctx.trace.span("name"):` (written to the trace as `name_ms`) and put extra data in `ctx.trace.extra["name"]`. Numeric fields you add to chunks (such as `rerank_score`) are written to the trace automatically. No migration is needed.
+3. Add the function at the right position in `RETRIEVAL_STAGES` in `app/rag/pipeline.py`. The list runs the same way in chat, in `POST /api/search` and in the evaluation script, so the new stage can be measured at once.
+4. If a new setting is needed, add a field to `RagOptions` whose default keeps the old behaviour. The field is then accepted in `options` of `POST /api/chat`, written to the trace and listed in the settings schema.
 
-Her yeni özelliği `eval` betiğiyle önce/sonra ölçün ve sonucu `docs/` altındaki ilgili belgeye yazın. Değişiklikten sonra `tests\unit.ps1` ve `tests\smoke.ps1` geçmelidir.
+Measure every new feature before and after with the evaluation script and record the result under `docs/`. After a change, `tests\unit.ps1` and `tests\smoke.ps1` must pass.
+
+## Further documentation
+
+These documents are in Turkish.
+
+- [docs/architecture.md](docs/architecture.md): architecture, data model, design decisions
+- [docs/api/](docs/api/): endpoint reference for ingestion, retrieval, chat and evaluation
+- [docs/retrieval-experiments.md](docs/retrieval-experiments.md): retrieval experiments and why the defaults are what they are
+- [docs/evaluation-baseline.md](docs/evaluation-baseline.md): baseline, answer model comparison, judge reliability
+- [eval/README.md](eval/README.md): evaluation set format and metric definitions

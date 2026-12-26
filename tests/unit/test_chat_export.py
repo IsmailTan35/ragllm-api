@@ -1,4 +1,4 @@
-"""Sohbet dışa aktarma biçimleri ve geri bildirimin değerlendirme kümesi satırı."""
+"""Conversation export formats and the evaluation-set row built from feedback."""
 
 import json
 from datetime import UTC, datetime
@@ -36,7 +36,7 @@ def test_markdown_has_title_messages_sources_and_warnings():
     assert "## Asistan (2026-12-26 09:30, gemma3:4b)" in lines
     assert "Yaklaşık 14 ay [1]." in lines
     assert '- [1] xr-2040.md (atıf yapıldı): "Pil ömrü yaklaşık 14 aydır."' in lines
-    # Atıf yapılmayan kaynak işaretsizdir, sayfa numarası yazılır, uzun alıntı kısaltılır.
+    # An uncited source is unmarked, the page number is written, a long excerpt is shortened.
     second = next(line for line in lines if line.startswith("- [2] kılavuz.pdf, sayfa 3:"))
     assert second.endswith('…"') and len(second) < 220
     assert "- 12 parçalarda geçmiyor." in lines
@@ -87,13 +87,13 @@ def _row(reason: str | None, used_second: bool = True) -> dict:
 def test_feedback_item_joins_question_chunks_and_answer():
     item = feedback.shape_item(_row("wrong_info"), {10: "tam metin A", 11: "Pil ömrü 14 aydır."})
     assert item["question"] == "Pil kaç ay dayanır?" and item["answer"] == "12 ay [2]."
-    # Bağlam bütçesine sığmadığı için modele verilmeyen 3. parça listede yoktur.
+    # The 3rd chunk, not given to the model because it did not fit the context budget, is absent from the list.
     assert [c["n"] for c in item["chunks"]] == [1, 2]
     assert item["chunks"][1] == {
         "n": 2, "chunk_id": 11, "document_id": "d2", "filename": "xr-2040.md", "page": 2, "score": 0.4,
         "used": True, "content": "Pil ömrü 14 aydır.",
     }  # fmt: skip
-    # Parça silinmişse kaynak alıntısına düşülür.
+    # If the chunk was deleted, it falls back to the source excerpt.
     assert feedback.shape_item(_row(None), {})["chunks"][0]["content"] == "kısa"
 
 
@@ -101,7 +101,7 @@ def test_eval_record_matches_question_file_keys():
     item = feedback.shape_item(_row("wrong_info"), {10: "A", 11: "B"})
     record = feedback.eval_record(item)
     assert record["question"] == "Pil kaç ay dayanır?"
-    # Atıf yapılan ilk kaynağın dosyası; doğrulanmadığı işaretlenir.
+    # The file of the first cited source; marked as unverified.
     assert record["expected_file"] == "xr-2040.md" and record["expected_file_verified"] is False
     assert record["retrieved_files"] == ["a.md", "xr-2040.md"] and record["contexts"] == ["A", "B"]
     assert record["reason"] == "wrong_info" and record["trace_id"] == "t1"
@@ -110,7 +110,7 @@ def test_eval_record_matches_question_file_keys():
 def test_eval_record_leaves_expected_file_empty_when_source_is_the_problem():
     record = feedback.eval_record(feedback.shape_item(_row("wrong_source"), {}))
     assert record["expected_file"] is None
-    # Atıf yoksa en üstteki parça adaydır.
+    # With no citation, the top chunk is the candidate.
     record = feedback.eval_record(feedback.shape_item(_row("incomplete", used_second=False), {}))
     assert record["expected_file"] == "a.md"
 

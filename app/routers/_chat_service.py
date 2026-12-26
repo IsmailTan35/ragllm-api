@@ -1,11 +1,11 @@
-"""Sohbet akışının ortak gövdesi: `/api/chat`, yeniden üretme, mesaj düzenleme ve iz yeniden çalıştırma
-aynı işi (`ChatJob`) çalıştırır.
+"""Shared body of the chat stream: `/api/chat`, regeneration, message editing and trace replay
+all run the same job (`ChatJob`).
 
-Üretim, isteğin akışından ayrı bir görevde yürür ve olayları bir kuyruğa yazar. İstemci bağlantıyı
-keserse akışı okuyan taraf görevi iptal eder; görev o ana kadarki cevabı "yarıda kesildi" işaretiyle
-kaydeder. (Kayıt, iptal edilen istek kapsamının dışında kaldığı için veritabanı çağrıları tamamlanır.)
+Generation runs in a task separate from the request's stream and writes events to a queue. If the client
+disconnects, the side reading the stream cancels the task; the task saves the answer so far with an
+"interrupted" mark. (The save is outside the cancelled request scope, so the database calls complete.)
 
-Adı `_` ile başladığı için router olarak yüklenmez.
+It is not loaded as a router because its name starts with `_`.
 """
 
 import asyncio
@@ -27,10 +27,10 @@ from . import _settings_store as store
 log = logging.getLogger(__name__)
 
 TITLE_CHARS = 60
-# Özet, pencerenin dışına en az bu kadar yeni mesaj çıktığında güncellenir (her istekte LLM çağırmamak için).
+# The summary is updated once at least this many new messages leave the window (to avoid an LLM call per request).
 SUMMARY_BATCH = 2
 
-# Arka planda süren üretim görevleri (çöp toplayıcı yarıda kesmesin diye tutulur).
+# Generation tasks running in the background (kept so the garbage collector does not cut them short).
 _tasks: set[asyncio.Task] = set()
 
 
@@ -52,19 +52,19 @@ class ChatJob:
     rag: RagOptions
     generation: GenerationOptions
     server: store.ServerSettings
-    # None: sohbete bağlı olmayan çalıştırma (iz yeniden çalıştırma); mesaj kaydedilmez.
+    # None: a run not tied to a conversation (trace replay); no message is saved.
     conversation_id: UUID | None = None
     history: list[dict] = field(default_factory=list)
     summary: str | None = None
-    # `meta` olayına eklenen alanlar (ör. user_message_id).
+    # Fields added to the `meta` event (e.g. user_message_id).
     meta: dict[str, Any] = field(default_factory=dict)
-    # Verilirse yeni mesaj eklenmez; bu mesajın yerine yazılır ve eskisi sürüm olarak saklanır.
+    # If given, no new message is added; this message is overwritten and the old one is kept as a version.
     replace_message_id: int | None = None
-    # İzin `extra` alanına eklenenler (ör. {"replay_of": ...}).
+    # Things added to the trace's `extra` field (e.g. {"replay_of": ...}).
     trace_extra: dict[str, Any] = field(default_factory=dict)
-    # Yeni sohbetin ilk sorusu mu? (auto_title için)
+    # Is this the first question of a new conversation? (for auto_title)
     first_exchange: bool = False
-    # Üretim sürerken True; istemci koptuğunda görev yalnızca bu aşamada iptal edilir (kayıt yarıda kalmasın).
+    # True while generating; on client disconnect the task is cancelled only in this phase (so the save completes).
     generating: bool = False
 
 
@@ -76,7 +76,7 @@ class ChatOutcome:
     events: list[dict] = field(default_factory=list)
 
 
-# ---------------------------------------------------------------- geçmiş
+# ---------------------------------------------------------------- history
 
 
 async def load_conversation(conversation_id: UUID) -> dict:
@@ -91,9 +91,9 @@ async def load_conversation(conversation_id: UUID) -> dict:
 async def load_history(
     conversation: dict, gen: GenerationOptions, before_message_id: int | None = None
 ) -> tuple[list[dict], str | None]:
-    """(modele verilen son mesajlar, pencerenin dışında kalanların özeti) döndürür.
+    """Returns (the latest messages given to the model, the summary of those outside the window).
 
-    `before_message_id` verilirse yalnızca ondan önceki mesajlar alınır (yeniden üretme ve düzenleme).
+    If `before_message_id` is given, only the messages before it are taken (regeneration and editing).
     """
     params: list[Any] = [conversation["id"]]
     where = ""
@@ -108,14 +108,14 @@ async def load_history(
     summary = None
     upto = conversation.get("summary_upto")
     if gen.summarize_history and conversation.get("summary") and upto is not None:
-        # Özet yalnızca penceredeki ilk mesajdan önceki mesajları kapsıyorsa kullanılır.
+        # The summary is used only if it covers just the messages before the first message in the window.
         if (not history or upto < history[0]["id"]) and (before_message_id is None or upto < before_message_id):
             summary = conversation["summary"]
     return [{"role": m["role"], "content": m["content"]} for m in history], summary
 
 
 async def update_summary(conversation_id: UUID, gen: GenerationOptions, model: str | None) -> bool:
-    """Pencerenin dışına çıkan mesajları özete katar. Cevap gönderildikten sonra arka planda çalışır."""
+    """Folds the messages that left the window into the summary. Runs in the background after the answer is sent."""
     if not gen.summarize_history:
         return False
     conversation = await db.fetch_one(
@@ -141,7 +141,7 @@ async def update_summary(conversation_id: UUID, gen: GenerationOptions, model: s
     return True
 
 
-# ---------------------------------------------------------------- kayıt
+# ---------------------------------------------------------------- persistence
 
 
 async def _save_message(job: ChatJob, run: GenerationRun) -> int | None:
@@ -196,16 +196,16 @@ async def _persist(job: ChatJob, outcome: ChatOutcome) -> None:
         run.ctx.trace.message_id = outcome.message_id
         run.ctx.trace.extra.update(job.trace_extra)
         outcome.trace_id = await tracing.save(run.ctx.trace)
-    except Exception:  # noqa: BLE001 - kayıt hatası akışı yarıda kesmesin; `done` yine gönderilir
+    except Exception:  # noqa: BLE001 - a save error must not cut the stream short; `done` is still sent
         log.exception("Cevap ya da iz kaydedilemedi")
 
 
-# ---------------------------------------------------------------- çalıştırma
+# ---------------------------------------------------------------- execution
 
 
 async def execute(job: ChatJob, emit: Callable[[dict], None]) -> ChatOutcome:
-    """İşi çalıştırır; olayları `emit` ile bildirir. İptal edilirse yarım cevabı kaydedip `CancelledError`
-    fırlatmadan döner (çağıran zaten akışı bırakmıştır)."""
+    """Runs the job; reports events through `emit`. If cancelled, it saves the partial answer and returns
+    without raising `CancelledError` (the caller has already dropped the stream)."""
     if job.conversation_id is not None:
         emit({"type": "meta", "conversation_id": job.conversation_id, **job.meta})
     ctx = pipeline.new_context(job.question, job.history, job.rag, job.conversation_id)
@@ -225,7 +225,7 @@ async def execute(job: ChatJob, emit: Callable[[dict], None]) -> ChatOutcome:
         job.generating = False
     except asyncio.CancelledError:
         job.generating = False
-        # İstemci bağlantıyı kesti: görev iptal isteğini üstlenir ve kaydı tamamlar.
+        # The client disconnected: the task absorbs the cancel request and completes the save.
         cancelled = True
         run.interrupted = "client_disconnected"
         ctx.trace.finish()
@@ -249,23 +249,23 @@ async def execute(job: ChatJob, emit: Callable[[dict], None]) -> ChatOutcome:
 async def _produce(job: ChatJob, queue: asyncio.Queue) -> None:
     try:
         outcome = await execute(job, queue.put_nowait)
-    except Exception:  # noqa: BLE001 - beklenmeyen hata akışı askıda bırakmasın
+    except Exception:  # noqa: BLE001 - an unexpected error must not leave the stream hanging
         log.exception("Sohbet işi beklenmedik biçimde sonlandı")
         queue.put_nowait({"type": "error", "message": "Beklenmeyen sunucu hatası", "code": "internal_error"})
         queue.put_nowait({"type": "done", "trace_id": None})
         outcome = None
     finally:
         queue.put_nowait(None)
-    # Akış bittikten sonra: eski mesajların özeti (bir sonraki istek için).
+    # After the stream ends: the summary of old messages (for the next request).
     if outcome is not None and job.conversation_id is not None and outcome.message_id is not None:
         try:
             await update_summary(job.conversation_id, job.generation, job.rag.model)
-        except Exception:  # noqa: BLE001 - özet isteğe bağlıdır
+        except Exception:  # noqa: BLE001 - the summary is optional
             log.exception("Sohbet özeti güncellenemedi")
 
 
 async def stream(job: ChatJob) -> AsyncIterator[str]:
-    """NDJSON satırları. Okuyan taraf yarıda bırakırsa (istemci koptu) üretim görevi iptal edilir."""
+    """NDJSON lines. If the reader stops midway (client disconnected) the generation task is cancelled."""
     queue: asyncio.Queue = asyncio.Queue()
     task = asyncio.create_task(_produce(job, queue))
     _tasks.add(task)
@@ -284,7 +284,7 @@ async def stream(job: ChatJob) -> AsyncIterator[str]:
 
 
 async def collect(job: ChatJob) -> ChatOutcome:
-    """Akış yerine tek cevap isteyenler için: olayları toplar."""
+    """For callers that want a single response instead of a stream: collects the events."""
     events: list[dict] = []
     outcome = await execute(job, events.append)
     outcome.events = events

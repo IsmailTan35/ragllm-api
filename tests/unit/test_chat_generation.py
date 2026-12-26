@@ -1,6 +1,6 @@
-"""Cevap üretimi çalıştırması: olay sırası, "bulunamadı" kısa yolu, hata kodları, zaman aşımı, kuyruk.
+"""Answer generation run: event order, the "not found" shortcut, error codes, timeout, queue.
 
-LLM ve arama sahte fonksiyonlarla değiştirilir; veritabanı gerekmez.
+The LLM and search are replaced with fake functions; no database needed.
 """
 
 import asyncio
@@ -21,7 +21,7 @@ HITS = [
 
 @pytest.fixture
 def fake(monkeypatch):
-    """Aramayı ve LLM akışını sahteler; `state` ile cevap parçaları ve davranış ayarlanır."""
+    """Fakes search and the LLM stream; `state` sets the answer pieces and the behavior."""
     state = {"hits": HITS, "tokens": ["Pil ömrü ", "14 aydır ", "[1]."], "delay": 0.0, "error": None, "calls": []}
 
     async def run_retrieval(ctx):
@@ -131,7 +131,7 @@ def test_skip_mode_threshold_and_language(fake):
     assert events[-1]["text"] == prompts.NO_ANSWER_EN and run.llm_skipped == "below_threshold"
     run, events = run_events(gen.model_copy(update={"no_answer_text": "Yok."}))
     assert events[-1]["text"] == "Yok."
-    # Eşik aşılıyorsa model çağrılır.
+    # If the threshold is exceeded, the model is called.
     run, _ = run_events(GenerationOptions(no_answer_mode="skip", min_vector_score=0.5))
     assert run.llm_skipped is None and len(fake["calls"]) == 1
 
@@ -185,7 +185,7 @@ def test_context_budget_drops_hits_and_reports_it(fake):
     assert [s["n"] for s in events[0]["sources"]] == list(range(1, used + 1))
     assert run.context_info["dropped"] == list(range(used + 1, 7))
     assert run.done_fields()["context"]["hits_total"] == 6
-    # İzde aramanın bulduğu tüm parçalar durur; modele verilenler `context` altındadır.
+    # The trace keeps all chunks the search found; those given to the model are under `context`.
     assert len(run.ctx.trace.hits) == 6
     assert fake["calls"][0]["messages"][-1]["content"].count("(xr-2040.md)") == used
 
@@ -254,12 +254,12 @@ def test_templates_share_base_rules_and_differ_in_style():
         text = prompts.system_prompt(name)
         assert text.startswith(base) and text != prompts.SYSTEM_PROMPT
         assert "[1], [2]" in text
-    # Alıntı şablonu ayrı bir istemdir; kaynak numarası kuralını yine içerir.
+    # The quote template is a separate prompt; it still includes the source-number rule.
     assert "[1], [2]" in prompts.system_prompt("quotes") and not prompts.system_prompt("quotes").startswith(base)
     assert prompts.style_reminder("default") is None and prompts.style_reminder("detailed") is None
     assert prompts.style_reminder("bullets") and prompts.style_reminder("quotes")
     last = prompts.build_messages([], "soru", HITS, style_reminder=prompts.style_reminder("bullets"))[-1]
-    # Dil hatırlatması en sonda durur; biçim hatırlatması ondan hemen öncedir.
+    # The language reminder comes last; the format reminder is right before it.
     assert last["content"].endswith(prompts.style_reminder("bullets") + "\n" + prompts.LANGUAGE_REMINDER)
     assert prompts.system_prompt("bilinmeyen") == prompts.SYSTEM_PROMPT
 
@@ -274,7 +274,7 @@ def test_summary_messages_include_previous_summary():
 
 
 def test_generation_module_does_not_change_pipeline_prompt():
-    # Arama/değerlendirme tarafının kullandığı varsayılan mesaj kurucu eskisi gibi kalır.
+    # The default message builder used by the search/evaluation side stays as before.
     last = prompts.build_messages([], "soru", HITS)[-1]["content"]
     assert last.endswith(prompts.LANGUAGE_REMINDER) and prompts.FIDELITY_REMINDER not in last
     assert generation.CHARS_PER_TOKEN == 3.0

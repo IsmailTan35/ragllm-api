@@ -1,9 +1,9 @@
-"""Vektör deposu arayüzü.
+"""Vector store interface.
 
-Bir depo yalnızca "bu vektöre en yakın parça kimlikleri" sorusunu cevaplar; parça metni ve belge
-bilgisi her zaman PostgreSQL'deki `chunks` tablosundan okunur (doğruluk kaynağı odur). Böylece yeni
-bir depo eklemek için bu sınıfı uygulamak ve `app/vectorstores/__init__.py` içindeki sözlüğe eklemek
-yeterlidir; arama hattının geri kalanı değişmez.
+A store only answers the question "the chunk ids closest to this vector"; chunk text and document
+info are always read from the `chunks` table in PostgreSQL (it is the source of truth). So to add a new
+store it is enough to implement this class and add it to the dict in `app/vectorstores/__init__.py`;
+the rest of the search pipeline does not change.
 """
 
 from abc import ABC, abstractmethod
@@ -13,12 +13,12 @@ from uuid import UUID
 
 
 class VectorStoreError(RuntimeError):
-    """Depoya ulaşılamadı ya da depo hata döndürdü."""
+    """The store could not be reached, or the store returned an error."""
 
 
 @dataclass(frozen=True)
 class VectorHit:
-    """Bir aday parça: `chunks.id` ve deponun ham puanı (büyük olan daha iyi)."""
+    """A candidate chunk: `chunks.id` and the store's raw score (higher is better)."""
 
     id: int
     score: float
@@ -26,7 +26,7 @@ class VectorHit:
 
 @dataclass(frozen=True)
 class SparseVector:
-    """Seyrek vektör: terim indeksleri ve ağırlıkları (Qdrant'ın kendi hibrit araması için)."""
+    """Sparse vector: term indices and weights (for Qdrant's native hybrid search)."""
 
     indices: list[int]
     values: list[float]
@@ -34,7 +34,7 @@ class SparseVector:
 
 @dataclass(frozen=True)
 class NativeHybridResult:
-    """Deponun kendi birleştirdiği hibrit sonuç; `dense` ve `sparse` yalnızca sıraları göstermek içindir."""
+    """Hybrid result fused by the store itself; `dense` and `sparse` are only there to show the ranks."""
 
     fused: list[VectorHit]
     dense: list[VectorHit]
@@ -43,7 +43,7 @@ class NativeHybridResult:
 
 class VectorStore(ABC):
     name: str
-    # Depo yoğun + seyrek vektörü kendi içinde birleştirebiliyor mu?
+    # Can the store fuse dense + sparse vectors internally?
     supports_native_hybrid: bool = False
 
     @abstractmethod
@@ -55,9 +55,9 @@ class VectorStore(ABC):
         document_ids: Sequence[UUID] | None = None,
         ef_search: int | None = None,
     ) -> list[VectorHit]:
-        """Kosinüs benzerliğine göre en yakın `limit` parça, en iyiden kötüye.
+        """The `limit` closest chunks by cosine similarity, best to worst.
 
-        `document_ids` None ise tüm belgelerde aranır. `ef_search` HNSW arama genişliğidir (None: varsayılan).
+        If `document_ids` is None all documents are searched. `ef_search` is the HNSW search width (None: default).
         """
 
     async def native_hybrid(
@@ -73,4 +73,4 @@ class VectorStore(ABC):
 
     @abstractmethod
     async def status(self) -> dict:
-        """Durum özeti: `available`, `count`, `index` (parametreler), varsa `error`. Hata fırlatmaz."""
+        """Status summary: `available`, `count`, `index` (parameters), `error` if any. Does not raise."""

@@ -1,4 +1,4 @@
-"""Parça gezgini: bir belgenin parçaları (sayfalı) ve tek parça ile komşuları (kaynak görüntüleyici için)."""
+"""Chunk browser: a document's chunks (paginated) and a single chunk with its neighbors (for the source viewer)."""
 
 from uuid import UUID
 
@@ -8,7 +8,7 @@ from .. import db
 
 router = APIRouter(prefix="/api", tags=["parçalar"])
 
-# Embedding ve tsv bilerek dönmez (büyük ve arayüz için anlamsız).
+# The embedding and tsv are deliberately not returned (large and meaningless for the UI).
 COLUMNS = (
     "c.id, c.document_id, c.idx, c.page, c.content, c.heading_path, c.char_start, c.char_end, "
     "length(c.content) AS char_count, ceil(length(c.content) / 4.0)::int AS token_estimate, c.metadata"
@@ -47,7 +47,7 @@ async def get_chunk(
     chunk_id: int = Path(ge=1, le=2**63 - 1),
     neighbors: int = Query(default=1, ge=0, le=10),
 ):
-    """Parça ve aynı belgedeki önceki/sonraki `neighbors` parça (belge sırasıyla)."""
+    """The chunk and the previous/next `neighbors` chunks in the same document (in document order)."""
     chunk = await db.fetch_one(f"SELECT {COLUMNS} FROM chunks c WHERE c.id = %s", (chunk_id,))
     if chunk is None:
         raise HTTPException(404, "Parça bulunamadı")

@@ -1,17 +1,17 @@
-"""Veritabanı migration'ları: `app/migrations/NNNN_ad.sql` dosyalarını sırayla ve bir kez uygular.
+"""Database migrations: applies the `app/migrations/NNNN_name.sql` files in order, once each.
 
-Kurallar:
-- Dosya adı `NNNN_ad.sql` biçimindedir (dört rakam, küçük harf/rakam/alt çizgi). Numaralar alanlara
-  göre aralıklı verilir (0010 erişim, 0020 içe aktarma, 0030 değerlendirme, 0040 sohbet); aynı numarayı
-  iki dosya kullanırsa uygulama açılmaz.
-- `schema_migrations` tablosunda kaydı olmayan her dosya, numara sırasıyla ve kendi transaction'ında
-  uygulanır. Bir dosya hata verirse yalnızca o geri alınır, açılış durur; öncekiler uygulanmış kalır.
-- Sıra "kayıtlı en büyük numaradan sonrakiler" değildir: 0020 uygulanmışken sonradan eklenen 0012 de
-  uygulanır. Bu yüzden bir migration, kendi aralığı dışındaki bir migration'a bağımlı olmamalıdır.
-- Uygulanmış bir dosyayı değiştirmeyin; değişiklik için yeni dosya açın. Değiştirilirse açılışta uyarı
-  loglanır ama dosya yeniden çalıştırılmaz.
-- `__EMBED_DIM__` yer tutucusu `EMBED_DIM` ayarıyla değiştirilir.
-- Her dosya bir transaction içinde çalıştığı için `CREATE INDEX CONCURRENTLY` kullanılamaz.
+Rules:
+- The file name has the form `NNNN_name.sql` (four digits, lowercase letters/digits/underscore). Numbers
+  are handed out in ranges per area (0010 retrieval, 0020 ingestion, 0030 evaluation, 0040 chat); if two
+  files use the same number the application does not start.
+- Every file with no record in the `schema_migrations` table is applied in number order, in its own
+  transaction. If a file fails only that one is rolled back and startup stops; earlier ones stay applied.
+- The order is not "those after the highest recorded number": a 0012 added later is applied even when
+  0020 is already applied. So a migration must not depend on a migration outside its own range.
+- Do not change an applied file; add a new file for the change. If one is changed, a warning is logged
+  at startup but the file is not run again.
+- The `__EMBED_DIM__` placeholder is replaced with the `EMBED_DIM` setting.
+- Each file runs inside a transaction, so `CREATE INDEX CONCURRENTLY` cannot be used.
 """
 
 import hashlib
@@ -28,7 +28,7 @@ log = logging.getLogger(__name__)
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
 FILENAME_RE = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
-# Aynı anda açılan iki süreç (ör. --reload ya da iki konteyner) aynı migration'ı çalıştırmasın.
+# Two processes starting at the same time (e.g. --reload or two containers) must not run the same migration.
 ADVISORY_LOCK_KEY = 7246001
 
 BOOKKEEPING_SQL = """
@@ -59,7 +59,7 @@ class Migration:
         return render(self.path.read_text(encoding="utf-8"), embed_dim)
 
     def checksum(self) -> str:
-        # Satır sonu farkı (CRLF/LF) sağlama toplamını değiştirmesin.
+        # A line-ending difference (CRLF/LF) must not change the checksum.
         raw = self.path.read_text(encoding="utf-8").replace("\r\n", "\n")
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -69,7 +69,7 @@ def render(sql: str, embed_dim: int) -> str:
 
 
 def discover(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
-    """Klasördeki migration dosyalarını numara sırasıyla döndürür; hatalı ad ve çakışan numara hata verir."""
+    """Returns the migration files in the folder in number order; a bad name or a duplicate number raises."""
     found: dict[int, Migration] = {}
     for path in sorted(directory.glob("*.sql")):
         match = FILENAME_RE.match(path.name)
@@ -85,14 +85,14 @@ def discover(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
 
 
 def pending(migrations: list[Migration], applied: set[int]) -> list[Migration]:
-    """Henüz uygulanmamış olanlar, numara sırasıyla."""
+    """Those not applied yet, in number order."""
     return sorted((m for m in migrations if m.version not in applied), key=lambda m: m.version)
 
 
 async def apply_pending(conn: AsyncConnection, directory: Path = MIGRATIONS_DIR) -> list[str]:
-    """Bekleyen migration'ları uygular; uygulanan dosya adlarını döndürür.
+    """Applies the pending migrations; returns the names of the applied files.
 
-    `conn` autocommit kipinde olmalıdır (havuzdan gelen bağlantı böyle değildir; `run` bunu ayarlar).
+    `conn` must be in autocommit mode (a connection from the pool is not; `run` sets this).
     """
     migrations = discover(directory)
     applied_names: list[str] = []
@@ -129,7 +129,7 @@ async def apply_pending(conn: AsyncConnection, directory: Path = MIGRATIONS_DIR)
 
 
 async def run() -> list[str]:
-    """Havuzdan bir bağlantı alıp bekleyen migration'ları uygular (API açılışında çağrılır)."""
+    """Takes a connection from the pool and applies the pending migrations (called at API startup)."""
     from . import db
 
     async with db.pool.connection() as conn:

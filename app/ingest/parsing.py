@@ -1,6 +1,6 @@
-"""Yüklenen dosyalardan metin çıkarır. Her sonuç (sayfa_no | None, metin) çiftidir.
+"""Extracts text from uploaded files. Each result is a (page_no | None, text) pair.
 
-PDF, DOCX, düz metin ve görseller burada; HTML, PPTX, XLSX, CSV, EPUB ve e-posta `formats.py` içindedir.
+PDF, DOCX, plain text and images are here; HTML, PPTX, XLSX, CSV, EPUB and email are in `formats.py`.
 """
 
 from collections.abc import Callable
@@ -26,13 +26,13 @@ SUPPORTED_EXTENSIONS = (
     | TABLE_EXTENSIONS
 )
 
-# Bir PDF sayfasında bundan az karakter varsa sayfa taranmış kabul edilir ve OCR yapılır.
+# If a PDF page has fewer characters than this, the page is treated as scanned and OCR is run.
 MIN_TEXT_CHARS = 50
 OCR_DPI = 200
 
 Pages = list[tuple[int | None, str]]
-# İlerleme bildirimi: (aşama, biten, toplam). Aşama "extracting" ya da "ocr". Çıkarma ayrı bir thread'de
-# çalıştığı için fonksiyon yalnızca basit atama yapmalıdır (bkz. app.ingest.service.Progress).
+# Progress callback: (stage, done, total). The stage is "extracting" or "ocr". Extraction runs in a separate
+# thread, so the function must only do simple assignments (see app.ingest.service.Progress).
 ProgressFn = Callable[[str, int, int], None]
 
 
@@ -48,7 +48,7 @@ def _pdf(path: Path, on_progress: ProgressFn | None = None) -> tuple[Pages, bool
         for number, page in enumerate(doc, start=1):
             text = page.get_text("text")
             if len(text.strip()) < MIN_TEXT_CHARS:
-                # OCR sayfa sayfa ilerler; uzun taranmış belgede hangi sayfada olunduğu görünür.
+                # OCR advances page by page; in a long scanned document the current page is visible.
                 if on_progress:
                     on_progress("ocr", number - 1, total)
                 pix = page.get_pixmap(dpi=OCR_DPI, colorspace=pymupdf.csRGB, alpha=False)
@@ -79,7 +79,7 @@ def _docx(path: Path) -> Pages:
     for paragraph in doc.paragraphs:
         if not paragraph.text.strip():
             continue
-        # Başlık stilleri Markdown başlığına çevrilir; parçalama başlık yolunu buradan çıkarır.
+        # Heading styles are turned into Markdown headings; chunking derives the heading path from them.
         level = _docx_heading_level(paragraph)
         parts.append(f"{'#' * level} {paragraph.text.strip()}" if level else paragraph.text)
     for table in doc.tables:
@@ -94,7 +94,7 @@ def _text(path: Path) -> Pages:
     return [(None, formats.decode_text(path.read_bytes()))]
 
 
-# OCR gerektirmeyen, tek adımda okunan türler.
+# Types that need no OCR and are read in a single step.
 _SIMPLE: dict[str, Callable[[Path], Pages]] = {
     ".docx": _docx,
     ".pptx": formats.pptx,
@@ -108,7 +108,7 @@ _SIMPLE: dict[str, Callable[[Path], Pages]] = {
 
 
 def extract_pages(path: Path, on_progress: ProgressFn | None = None) -> tuple[Pages, bool]:
-    """(sayfalar, OCR kullanıldı mı) döndürür. `on_progress` verilirse PDF sayfa sayfa ilerleme bildirir."""
+    """Returns (pages, whether OCR was used). If `on_progress` is given, a PDF reports progress page by page."""
     ext = path.suffix.lower()
     if ext == ".pdf":
         return _pdf(path, on_progress)

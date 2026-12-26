@@ -1,4 +1,4 @@
-"""Ağırlıklı RRF (`retrieval.fuse`) ve aramanın listeleri birleştirmesi. Veritabanı ve ağ gerektirmez."""
+"""Weighted RRF (`retrieval.fuse`) and how search fuses the lists. Needs no database or network."""
 
 import asyncio
 from uuid import uuid4
@@ -25,7 +25,7 @@ def test_single_list_score_is_reciprocal_rank():
 
 
 def test_unweighted_rrf_matches_wave0_formula():
-    # Dalga 0: 1/(60+sıra) toplamı; iki listede de olan parça öne geçer.
+    # Wave 0: sum of 1/(60+rank); a chunk present in both lists moves ahead.
     vec = RankedList("vector", 1.0, [(1, 0.9), (2, 0.8), (3, 0.7)])
     kw = RankedList("keyword", 1.0, [(3, 2.0), (4, 1.0)])
     out = fuse([vec, kw], rrf_k=60)
@@ -46,27 +46,27 @@ def test_weights_scale_each_list():
 
 
 def test_keyword_weight_decides_who_wins():
-    # Vektörün birincisi yalnızca vektörde, üçüncüsü anahtar kelimede birinci.
+    # The vector's first is only in vector; its third is first in keyword.
     def top(keyword_weight, rrf_k):
         vec = RankedList("vector", 1.0, [(1, 0.9), (2, 0.8), (3, 0.7)])
         kw = RankedList("keyword", keyword_weight, [(3, 1.0)])
         return fuse([vec, kw], rrf_k)[0]["id"]
 
-    # Eşit ağırlık ve k=60: zayıf da olsa iki listede geçen parça kazanır (dalga 0'daki sorun).
+    # Equal weights and k=60: a chunk that appears in both lists wins even if weak (the wave 0 problem).
     assert top(1.0, 60) == 3
     assert top(0.3, 60) == 3
-    # Küçük k ve düşük ağırlık: vektörün birincisi yerinde kalır.
+    # Small k and low weight: the vector's first stays in place.
     assert top(0.3, 2) == 1
 
 
 def test_default_weights_let_keyword_break_ties_between_top_two_only():
     k, w = retrieval.RRF_K, retrieval.KEYWORD_WEIGHT
     vec = RankedList("vector", retrieval.VECTOR_WEIGHT, [(1, 0.9), (2, 0.8), (3, 0.7)])
-    # Anahtar kelime birincisi vektörün ikincisiyse öne geçer...
+    # If the keyword first is the vector's second, it moves ahead...
     assert fuse([vec, RankedList("keyword", w, [(2, 1.0)])], k)[0]["id"] == 2
-    # ...üçüncüsüyse geçemez.
+    # ...if it is the third, it cannot.
     assert fuse([vec, RankedList("keyword", w, [(3, 1.0)])], k)[0]["id"] == 1
-    # Yalnızca anahtar kelimede bulunan parça vektörün birincisini geçemez.
+    # A chunk found only in keyword cannot pass the vector's first.
     assert fuse([vec, RankedList("keyword", w, [(9, 1.0)])], k)[0]["id"] == 1
 
 
@@ -76,7 +76,7 @@ def test_ties_are_broken_by_id():
 
 
 def test_multiple_lists_from_same_source_keep_best_rank_and_score():
-    # Çoklu sorgu: aynı parça iki vektör listesinde; puanlar toplanır, sıra en iyisi olur.
+    # Multi-query: the same chunk is in two vector lists; scores are summed, the rank is the best one.
     a = RankedList("vector", 1.0, [(1, 0.6), (2, 0.5)])
     b = RankedList("vector", 1.0, [(2, 0.9), (3, 0.4)])
     out = fuse([a, b], rrf_k=60)
@@ -90,7 +90,7 @@ def test_zero_weight_lists_only_annotate():
     dense = RankedList("vector", 0.0, [(1, 0.9), (2, 0.8), (7, 0.1)])
     sparse = RankedList("keyword", 0.0, [(2, 4.2)])
     out = fuse([native, dense, sparse], rrf_k=60)
-    # 7 yalnızca ağırlıksız listede: sonuca girmez. Sıra birleşik listeden gelir.
+    # 7 is only in the unweighted list: it does not enter the result. The rank comes from the fused list.
     assert [item["id"] for item in out] == [2, 1]
     assert (out[0]["vector_rank"], out[0]["keyword_rank"], out[0]["keyword_score"]) == (2, 1, 4.2)
     assert out[0]["score"] == pytest.approx(1 / 61)
@@ -101,7 +101,7 @@ def test_empty_lists():
     assert fuse([RankedList("vector", 1.0, [])]) == []
 
 
-# ---------------------------------------------------------------- search (sahte depo ve sahte veritabanı)
+# ---------------------------------------------------------------- search (fake store and fake database)
 
 DOC = uuid4()
 
@@ -137,7 +137,7 @@ class FakeStore(VectorStore):
 
 @pytest.fixture
 def world(monkeypatch):
-    """Sahte depolar, anahtar kelime araması ve parça tablosu."""
+    """Fake stores, keyword search and chunk table."""
     state = {
         "keyword": {"soru": [(3, 2.0), (1, 1.0)], "question": [(4, 5.0)]},
         "keyword_calls": [],
@@ -176,7 +176,7 @@ def run(*args, **kwargs):
 
 def test_hybrid_returns_legacy_columns(world):
     hits = run("soru", [1.0], top_k=2, rrf_k=60, vector_weight=1, keyword_weight=1)
-    # 1: vektörde 1., anahtar kelimede 2. (1/61 + 1/62); 3: vektörde 3., anahtar kelimede 1. (1/63 + 1/61).
+    # 1: 1st in vector, 2nd in keyword (1/61 + 1/62); 3: 3rd in vector, 1st in keyword (1/63 + 1/61).
     assert [h["id"] for h in hits] == [1, 3]
     assert set(hits[0]) == {
         "id", "content", "page", "document_id", "filename",
@@ -189,7 +189,7 @@ def test_hybrid_returns_legacy_columns(world):
 
 def test_default_weights_keep_vector_winner(world):
     hits = run("soru", [1.0], top_k=3)
-    # 3, anahtar kelimede birinci olduğu için vektörün ikincisini geçer ama birincisini geçemez.
+    # 3 passes the vector's second because it is first in keyword, but cannot pass the first.
     assert [h["id"] for h in hits] == [1, 3, 2]
 
 
@@ -218,7 +218,7 @@ def test_multiple_queries_are_fused(world):
     queries = [SearchQuery("soru", embedding=[1.0]), SearchQuery("question", kind="variant", embedding=[2.0])]
     info = {}
     hits = run(queries, top_k=5, rrf_k=60, vector_weight=1, keyword_weight=1, info=info)
-    # 1: iki vektör listesinde ve bir anahtar kelime listesinde.
+    # 1: in two vector lists and one keyword list.
     assert hits[0]["id"] == 1
     assert {h["id"] for h in hits} == {1, 2, 3, 4, 5}
     assert info == {"requested": "pgvector", "used": "pgvector", "native_hybrid": False, "lists": 4}

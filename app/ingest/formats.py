@@ -1,7 +1,7 @@
-"""Dalga 1 ile gelen kaynak türleri: HTML, PPTX, XLSX, CSV, EPUB ve e-posta (.eml).
+"""Source types added in wave 1: HTML, PPTX, XLSX, CSV, EPUB and email (.eml).
 
-Her fonksiyon `[(sayfa_no | None, metin), ...]` döndürür. Sayfa: PPTX'te slayt, XLSX/CSV'de çalışma sayfası,
-EPUB'da bölüm sırası. Başlıklar `#` ile yazılır; parçalama tarafı başlık yolunu buradan çıkarır.
+Each function returns `[(page_no | None, text), ...]`. Page: the slide in PPTX, the worksheet in XLSX/CSV,
+the chapter order in EPUB. Headings are written with `#`; the chunking side derives the heading path from them.
 """
 
 import csv
@@ -19,12 +19,12 @@ from .html_text import html_to_text
 
 Pages = list[tuple[int | None, str]]
 
-# EPUB içinden açılacak toplam bölüm boyutu sınırı (zip bombasına karşı).
+# Limit on the total chapter size extracted from an EPUB (against zip bombs).
 EPUB_MAX_UNCOMPRESSED = 200 * 1024 * 1024
 
 
 def decode_text(raw: bytes) -> str:
-    """UTF-8 (BOM'lu ya da BOM'suz), olmazsa Windows-1254 (Türkçe ANSI)."""
+    """UTF-8 (with or without BOM), otherwise Windows-1254 (Turkish ANSI)."""
     for encoding in ("utf-8-sig", "cp1254"):
         try:
             return raw.decode(encoding)
@@ -41,7 +41,7 @@ def html(path: Path) -> Pages:
     return [(None, text)]
 
 
-# ---------------------------------------------------------------------------- tablolar (XLSX, CSV)
+# ---------------------------------------------------------------------------- tables (XLSX, CSV)
 
 
 def _cell(value) -> str:
@@ -59,10 +59,10 @@ def _cell(value) -> str:
 
 
 def rows_to_text(rows: list[list[str]], title: str | None = None) -> str:
-    """Tablo satırlarını, her satır kendi başına anlaşılır olacak biçimde metne çevirir.
+    """Turns table rows into text so that each row is understandable on its own.
 
-    İlk dolu satır başlık kabul edilir; sonraki her satır `Başlık: değer; Başlık: değer` biçiminde tek satır olur.
-    Böylece tablo hangi satırdan bölünürse bölünsün her parça sütun adlarını taşır.
+    The first non-empty row is taken as the header; each later row becomes a single line of the form
+    `Header: value; Header: value`. That way every chunk carries the column names wherever the table is split.
     """
     rows = [row for row in rows if any(cell.strip() for cell in row)]
     lines: list[str] = [f"# {title}"] if title else []
@@ -88,7 +88,7 @@ def rows_to_text(rows: list[list[str]], title: str | None = None) -> str:
 def xlsx(path: Path) -> Pages:
     from openpyxl import load_workbook
 
-    # data_only: formüllerin Excel'in kaydettiği son değeri okunur (formül metni değil).
+    # data_only: reads the last value Excel saved for formulas (not the formula text).
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         pages: Pages = []
@@ -108,7 +108,7 @@ def _sniff_delimiter(sample: str, default: str = ",") -> str:
 
 
 def delimited(path: Path) -> Pages:
-    """CSV / TSV: ayırıcı (virgül, noktalı virgül, sekme, dikey çizgi) ilk satırlardan anlaşılır."""
+    """CSV / TSV: the delimiter (comma, semicolon, tab, pipe) is detected from the first lines."""
     text = decode_text(path.read_bytes())
     default = "\t" if path.suffix.lower() == ".tsv" else ","
     delimiter = _sniff_delimiter(text[:8192], default)
@@ -125,7 +125,7 @@ def _shape_texts(shapes, skip=None) -> list[str]:
     for shape in shapes:
         if skip is not None and shape.shape_id == skip.shape_id:
             continue
-        if hasattr(shape, "shapes"):  # grup
+        if hasattr(shape, "shapes"):  # group
             texts.extend(_shape_texts(shape.shapes, skip))
             continue
         if getattr(shape, "has_table", False) and shape.has_table:
@@ -175,7 +175,7 @@ def _children(element, name: str):
 
 
 def epub(path: Path) -> Pages:
-    """Bölümleri okuma sırasıyla (spine) verir; sayfa numarası bölüm sırasıdır."""
+    """Returns the chapters in reading order (spine); the page number is the chapter order."""
     try:
         archive = zipfile.ZipFile(path)
     except zipfile.BadZipFile as exc:
@@ -214,11 +214,11 @@ def epub(path: Path) -> Pages:
     return pages
 
 
-# ---------------------------------------------------------------------------- e-posta
+# ---------------------------------------------------------------------------- email
 
 
 def eml(path: Path) -> Pages:
-    """Konu ve temel başlıklar, ardından gövde (düz metin tercih edilir; yoksa HTML gövde metne çevrilir)."""
+    """Subject and basic headers, then the body (plain text preferred; otherwise the HTML body is converted)."""
     with path.open("rb") as handle:
         message = BytesParser(policy=policy.default).parse(handle)
     parts: list[str] = []
@@ -237,7 +237,7 @@ def eml(path: Path) -> Pages:
     if body is not None:
         try:
             content = body.get_content()
-        except (LookupError, UnicodeError):  # bilinmeyen ya da bozuk karakter kümesi
+        except (LookupError, UnicodeError):  # unknown or broken character set
             content = decode_text(body.get_payload(decode=True) or b"")
         if body.get_content_type() == "text/html":
             _title, content = html_to_text(content, main_only=False)

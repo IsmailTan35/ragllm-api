@@ -1,15 +1,15 @@
-"""Arama metrikleri ve toplu özet (saf; veritabanı ve ağ yok).
+"""Search metrics and the aggregate summary (pure; no database or network).
 
-Soru başına (`retrieval_metrics`):
-- `rank`      : beklenen belgelerden (ve varsa sayfadan) gelen ilk parçanın 1 tabanlı sırası
-- `hit_at_1/3/k`, `rr` (1/sıra)
-- `ndcg`      : belge düzeyinde nDCG@K; sonuç listesi önce belgelere indirgenir (her belge ilk göründüğü
-                sırada bir kez), beklenen belgelerin kazancı 1'dir
-- `recall`    : beklenen belgelerden ilk K içinde bulunanların oranı (çok belgeli sorular için)
-- `evidence_*`: parça düzeyi; `evidence` alıntılarını içeren parçalar ilk K içinde mi
+Per question (`retrieval_metrics`):
+- `rank`      : 1-based rank of the first chunk from the expected documents (and page, if any)
+- `hit_at_1/3/k`, `rr` (1/rank)
+- `ndcg`      : document-level nDCG@K; the result list is first reduced to documents (each document once,
+                at its first appearance), the gain of the expected documents is 1
+- `recall`    : share of the expected documents found within the first K (for multi-document questions)
+- `evidence_*`: chunk level; are the chunks containing the `evidence` quotes within the first K
 
-Çalıştırma özeti (`aggregate`): genel değerler, soru türüne göre kırılım, aşama gecikmeleri (p50/p95),
-cevap kalitesi oranları ve hata türü sayıları.
+Run summary (`aggregate`): overall values, breakdown by question type, stage latencies (p50/p95),
+answer quality rates and error type counts.
 """
 
 import hashlib
@@ -19,7 +19,7 @@ from typing import Any
 
 from . import checks
 
-# Küçük K ile çalıştırıldığında da aynı adla raporlanan sabit kesimler.
+# Fixed cutoffs reported under the same name even when run with a small K.
 FIXED_CUTOFFS = (1, 3)
 
 
@@ -31,12 +31,12 @@ def is_relevant(hit: dict, case: dict) -> bool:
 
 
 def first_rank(hits: list[dict], case: dict) -> int | None:
-    """Beklenen belgelerden gelen ilk parçanın 1 tabanlı sırası; yoksa None."""
+    """1-based rank of the first chunk from the expected documents; None if there is none."""
     return next((i for i, hit in enumerate(hits, start=1) if is_relevant(hit, case)), None)
 
 
 def document_ranking(hits: list[dict], case: dict) -> list[tuple[str, bool]]:
-    """Sonuç listesini belgelere indirger: (dosya adı, ilgili mi), ilk görünme sırasıyla."""
+    """Reduces the result list to documents: (file name, is relevant), in order of first appearance."""
     order: list[str] = []
     relevant: dict[str, bool] = {}
     for hit in hits:
@@ -88,7 +88,7 @@ def evidence_metrics(hits: list[dict], case: dict) -> dict:
 
 
 def retrieval_metrics(hits: list[dict], case: dict, k: int) -> dict | None:
-    """Bir sorunun arama metrikleri. Beklenen belgesi olmayan (ör. cevapsız) sorularda None."""
+    """Search metrics of one question. None for questions with no expected document (e.g. unanswerable)."""
     if not case.get("expected_files"):
         return None
     hits = hits[:k]
@@ -105,18 +105,18 @@ def retrieval_metrics(hits: list[dict], case: dict, k: int) -> dict | None:
     for cutoff in FIXED_CUTOFFS:
         out[f"hit_at_{cutoff}"] = rank is not None and rank <= cutoff
     out.update(evidence_metrics(hits, case))
-    # Modelin önündeki bağlam cevabı içeriyor mu? Alıntı varsa parça düzeyinde, yoksa belge düzeyinde.
+    # Does the context in front of the model contain the answer? Chunk level if there is a quote, else document level.
     out["context_has_answer"] = (
         out["evidence_recall"] == 1.0 if out["evidence_total"] else out["all_found"]
     )
     return out
 
 
-# ---------------------------------------------------------------- toplu özet
+# ---------------------------------------------------------------- aggregate summary
 
 
 def percentile(values: list[float], p: float) -> float | None:
-    """Doğrusal ara değerlemeli yüzdelik (p: 0–100). Boş listede None."""
+    """Percentile with linear interpolation (p: 0–100). None for an empty list."""
     if not values:
         return None
     ordered = sorted(values)
@@ -129,7 +129,7 @@ def percentile(values: list[float], p: float) -> float | None:
 
 
 def _rate(values: Iterable[Any]) -> dict | None:
-    """True/False listesinden {rate, count, total}; None değerler ölçülmemiş sayılır ve atlanır."""
+    """{rate, count, total} from a True/False list; None values count as not measured and are skipped."""
     measured = [bool(v) for v in values if v is not None]
     if not measured:
         return None
@@ -184,7 +184,7 @@ def aggregate_answers(results: list[dict]) -> dict | None:
         "count": len(metrics),
         "answerable": len(answerable),
         "unanswerable": len(unanswerable),
-        # Nihai doğruluk: anahtar bilgi varsa kural, yoksa hakem; cevapsız sorularda çekimser kalma.
+        # Final correctness: the rule if there are key facts, otherwise the judge; abstaining on unanswerable ones.
         "accuracy": _rate(m.get("correct") for m in metrics),
         "answerable_accuracy": _rate(m.get("correct") for m in answerable),
         "facts_accuracy": _rate((m.get("facts") or {}).get("ok") if m.get("facts") else None for m in answerable),
@@ -198,7 +198,7 @@ def aggregate_answers(results: list[dict]) -> dict | None:
             for m in metrics
         ),
         "faithfulness_score": _mean(FAITHFUL_SCORES.get(judge_verdict(m, "faithfulness")) for m in metrics),
-        # Hakem: cevap, atıf yaptığı parçalarla destekleniyor mu (yalnızca atıf içeren cevaplar).
+        # Judge: is the answer supported by the chunks it cites (only answers that contain a citation).
         "citation_support": _rate(
             (judge_verdict(m, "citation_support") == "faithful") if judge_verdict(m, "citation_support") else None
             for m in metrics
@@ -211,7 +211,7 @@ def aggregate_answers(results: list[dict]) -> dict | None:
         "abstention": _rate(m.get("abstained") for m in unanswerable),
         "false_abstention": _rate(m.get("abstained") and m.get("correct") is not True for m in answerable),
         "language_match": _rate(m.get("language_match") for m in metrics),
-        # Bağlam cevabı içerdiği halde cevabın yanlış olduğu sorular.
+        # Questions where the answer is wrong even though the context contains it.
         "retrieval_ok": sum(1 for m in answerable if m.get("context_has_answer")),
         "retrieval_ok_answer_wrong": sum(
             1 for m in answerable if m.get("context_has_answer") and m.get("correct") is False
@@ -220,7 +220,7 @@ def aggregate_answers(results: list[dict]) -> dict | None:
 
 
 def aggregate_latency(results: list[dict]) -> dict:
-    """Her aşama anahtarı (`embed_ms`, `search_ms`, `llm_ms`, yeni eklenen aşamalar...) için p50/p95."""
+    """p50/p95 for each stage key (`embed_ms`, `search_ms`, `llm_ms`, newly added stages...)."""
     series: dict[str, list[float]] = {}
     for result in results:
         for key, value in (result.get("timings") or {}).items():
@@ -245,7 +245,7 @@ def count_errors(results: list[dict]) -> dict[str, int]:
     return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])))
 
 
-# Hat aşamalarının izde bıraktığı, "seçenek istendi ama uygulanamadı" anlamına gelebilecek anahtarlar.
+# Keys the pipeline stages leave in the trace that can mean "the option was requested but could not be applied".
 _NOTE_KEYS = ("error", "skipped", "fallback", "warning", "warnings")
 
 
@@ -261,9 +261,9 @@ def _collect_notes(node: Any, path: str, out: list[str]) -> None:
 
 
 def pipeline_notes(results: list[dict]) -> dict[str, int]:
-    """Soruların iz verisindeki (`extra`) hata/atlama/geri dönüş notları ve kaç soruda görüldükleri.
+    """Error/skip/fallback notes in the questions' trace data (`extra`) and how many questions they appear in.
 
-    Ör. `{"rerank.error: Reranker servisine ulaşılamıyor": 60}`: seçenek açık ama aşama çalışmamış.
+    E.g. `{"rerank.error: Reranker servisine ulaşılamıyor": 60}`: the option is on but the stage did not run.
     """
     counts: dict[str, int] = {}
     for result in results:
@@ -283,7 +283,7 @@ def _section(results: list[dict], k: int) -> dict:
 
 
 def aggregate(results: list[dict], k: int) -> dict:
-    """Bir çalıştırmanın tüm özet metrikleri. `results`: `runner.evaluate_case` çıktıları."""
+    """All summary metrics of a run. `results`: outputs of `runner.evaluate_case`."""
     by_type: dict[str, list[dict]] = {}
     for result in results:
         by_type.setdefault(result.get("question_type") or "untyped", []).append(result)
@@ -298,8 +298,8 @@ def aggregate(results: list[dict], k: int) -> dict:
 
 
 def retrieval_fingerprint(results: list[dict]) -> str:
-    """Getirilen parça kimliklerinin özeti. İki çalıştırmada aynıysa arama sonuçları birebir aynıdır
-    (ör. deney matrisinde henüz davranışı olmayan bir seçenek)."""
+    """Digest of the retrieved chunk ids. If it is the same in two runs, the search results are identical
+    (e.g. an option in the experiment matrix that has no behaviour yet)."""
     digest = hashlib.sha256()
     for result in sorted(results, key=lambda r: r.get("position") or 0):
         ids = ",".join(str(hit.get("chunk_id")) for hit in result.get("hits") or [])

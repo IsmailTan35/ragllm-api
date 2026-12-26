@@ -1,11 +1,12 @@
-"""Belge işleme: metin çıkarma → parçalama → embedding → veritabanına yazma.
+"""Document processing: text extraction → chunking → embedding → writing to the database.
 
-- Her belge bir asyncio görevi olarak işlenir; aynı anda en fazla `INGEST_CONCURRENCY` belge çalışır,
-  diğerleri `queued` aşamasında bekler.
-- Aşama ve yüzde belge kaydına yazılır (`stage`, `progress`, `stage_detail`); aynı yazma `heartbeat_at`
-  alanını da tazeler. Yaşam işareti eskiyen belge yarıda kalmış sayılır (bkz. `fail_stale`).
-- Yeniden indekslemede eski parçalar, yenileri hazır olana kadar yerinde kalır ve tek transaction içinde
-  değiştirilir: arama hiçbir an boş ya da karışık parça görmez.
+- Each document is processed as an asyncio task; at most `INGEST_CONCURRENCY` documents run at once,
+  the others wait in the `queued` stage.
+- Stage and percentage are written to the document record (`stage`, `progress`, `stage_detail`); the same
+  write also refreshes `heartbeat_at`. A document whose heartbeat goes stale counts as interrupted
+  (see `fail_stale`).
+- On reindexing, the old chunks stay in place until the new ones are ready and are swapped in a single
+  transaction: search never sees empty or mixed chunks.
 """
 
 import asyncio
@@ -28,14 +29,14 @@ log = logging.getLogger(__name__)
 
 STAGES = ("queued", "extracting", "ocr", "chunking", "embedding", "writing", "done", "failed")
 
-# İlerleme yüzdesinin aşamalara dağılımı.
+# How the progress percentage is split across the stages.
 EXTRACT_END, CHUNK_END, EMBED_END = 30, 40, 95
 
 FLUSH_SECONDS = 0.3
 HEARTBEAT_SECONDS = 10
-# Yaşam işareti bu kadar eskiyen iş yarıda kalmış sayılır.
+# A job whose heartbeat is this stale counts as interrupted.
 STALE_SECONDS = 90
-# Aşama bilgisi yazmayan eski kodla (dalga 0) başlatılmış işler için bekleme süresi.
+# Wait time for jobs started by the old code (wave 0), which wrote no stage info.
 LEGACY_STALE_SECONDS = 15 * 60
 SWEEP_SECONDS = 30
 
@@ -47,7 +48,7 @@ _sweeper: asyncio.Task | None = None
 
 
 class Progress:
-    """İşleme durumunun bellekteki hali. Metin çıkarma thread'inden de yazılır (yalnızca basit atama)."""
+    """In-memory processing state. Also written from the text extraction thread (simple assignments only)."""
 
     def __init__(self) -> None:
         self.stage = "queued"
@@ -65,7 +66,7 @@ def default_settings() -> ChunkSettings:
 
 
 def settings_from(stored: dict | None) -> ChunkSettings:
-    """Belgede saklı ayarlar; yoksa (dalga 0 belgesi) ya da artık geçerli değilse varsayılanlar."""
+    """The settings stored on the document; the defaults if missing (wave 0 document) or no longer valid."""
     if not stored:
         return default_settings()
     try:
@@ -80,7 +81,7 @@ def is_active(document_id: UUID) -> bool:
 
 
 def schedule(document_id: UUID, path: Path, filename: str, chunking: ChunkSettings, *, reindex: bool = False) -> None:
-    """Belgeyi arka planda işlemeye başlatır (çağıran, belgeyi önceden `processing` durumuna almış olmalıdır)."""
+    """Starts processing the document in the background (the caller must have set it to `processing` already)."""
     if document_id in _tasks:
         raise RuntimeError("Belge zaten işleniyor")
     task = asyncio.create_task(_run(document_id, path, filename, chunking, reindex))
@@ -95,13 +96,13 @@ def cancel(document_id: UUID) -> None:
 
 
 async def ingest_document(document_id: UUID, path: Path) -> None:
-    """Belgeyi varsayılan ayarlarla işler ve bitmesini bekler (dalga 0 ile uyumlu giriş noktası)."""
+    """Processes the document with the default settings and waits for it (wave 0 compatible entry point)."""
     row = await store.get_stored(document_id)
     filename = row["filename"] if row else path.name
     await _run(document_id, path, filename, settings_from(row["chunking"] if row else None), False)
 
 
-# ---------------------------------------------------------------------------- işleme
+# ---------------------------------------------------------------------------- processing
 
 
 async def _flush_loop(document_id: UUID, progress: Progress) -> None:
@@ -116,7 +117,7 @@ async def _flush_loop(document_id: UUID, progress: Progress) -> None:
                     (progress.stage, progress.percent, progress.detail, document_id),
                 )
                 last = time.monotonic()
-            except Exception:  # noqa: BLE001 - ilerleme yazılamadı diye işleme durmasın
+            except Exception:  # noqa: BLE001 - processing must not stop because progress could not be written
                 log.warning("İlerleme yazılamadı: %s", document_id, exc_info=True)
         await asyncio.sleep(FLUSH_SECONDS)
 
@@ -124,7 +125,7 @@ async def _flush_loop(document_id: UUID, progress: Progress) -> None:
 async def _embed(
     texts: list[str], progress: Progress, stage: str, start: int, end: int, unit: str
 ) -> list[list[float]]:
-    """Metinleri gruplar halinde embedding'e çevirir; her gruptan sonra ilerlemeyi günceller."""
+    """Embeds the texts in batches; updates the progress after each batch."""
     out: list[list[float]] = []
     for offset in range(0, len(texts), ollama.EMBED_BATCH):
         out.extend(await ollama.embed(texts[offset : offset + ollama.EMBED_BATCH]))
@@ -142,7 +143,7 @@ async def _process(document_id: UUID, path: Path, filename: str, chunking: Chunk
         detail = f"OCR: sayfa {done + 1}/{total}" if stage == "ocr" else f"Sayfa {done}/{total}"
         progress.set(stage, 1 + (EXTRACT_END - 1) * done / max(total, 1), detail)
 
-    # Metin çıkarma ve OCR işlemciyi meşgul eder; sunucuyu kilitlememesi için ayrı thread'de çalışır.
+    # Text extraction and OCR are CPU-bound; they run in a separate thread so they do not block the server.
     raw_pages, used_ocr = await asyncio.to_thread(extract_pages, path, on_extract)
     pages = [(page, normalize(text)) for page, text in raw_pages]
     if not any(text for _page, text in pages):
@@ -207,7 +208,7 @@ async def _process(document_id: UUID, path: Path, filename: str, chunking: Chunk
 
 
 async def _fail(document_id: UUID, message: str) -> None:
-    """Hata durumunu yazar. Belgenin eski parçaları duruyorsa (yeniden indeksleme) belge kullanılabilir kalır."""
+    """Writes the failure state. If the document's old chunks are still there (reindexing), it stays usable."""
     message = message[:500]
     await db.execute(
         """
@@ -236,9 +237,9 @@ async def _run(document_id: UUID, path: Path, filename: str, chunking: ChunkSett
             log.info("Belge %s: %s (%d parça, %s)", "yeniden indekslendi" if reindex else "işlendi", filename,
                      count, chunking.strategy)  # fmt: skip
     except asyncio.CancelledError:
-        # Silme ya da kapanış: durum, iptal eden taraf (delete / shutdown) tarafından yazılır.
+        # Deletion or shutdown: the state is written by whoever cancelled (delete / shutdown).
         raise
-    except Exception as exc:  # noqa: BLE001 - hata kullanıcıya belge durumu olarak gösterilir
+    except Exception as exc:  # noqa: BLE001 - the error is shown to the user as the document status
         log.exception("Belge işlenemedi: %s", filename)
         await _fail(document_id, str(exc) or type(exc).__name__)
     finally:
@@ -247,14 +248,14 @@ async def _run(document_id: UUID, path: Path, filename: str, chunking: ChunkSett
             await flusher
 
 
-# ---------------------------------------------------------------------------- yarıda kalan işler
+# ---------------------------------------------------------------------------- interrupted jobs
 
 
 async def fail_stale(document_ids: list[UUID] | None = None) -> int:
-    """Yaşam işareti eskimiş `processing` belgeleri hataya çeker. `document_ids` verilirse beklemeden o belgeleri.
+    """Fails `processing` documents with a stale heartbeat. If `document_ids` is given, those documents right away.
 
-    Birden çok süreç aynı veritabanını paylaşabildiği için "açılışta tüm processing belgeleri başarısız say"
-    yaklaşımı kullanılmaz: başka bir sürecin işlediği belge bozulurdu.
+    Several processes can share the same database, so the "treat all processing documents as failed at
+    startup" approach is not used: it would break a document another process is working on.
     """
     if document_ids is not None:
         if not document_ids:
@@ -285,12 +286,12 @@ async def fail_stale(document_ids: list[UUID] | None = None) -> int:
 
 
 async def fail_interrupted() -> int:
-    """Açılışta çağrılır: yarıda kalmış (yaşam işareti eskimiş) işler sonsuza kadar "processing" görünmesin."""
+    """Called at startup so interrupted jobs (stale heartbeat) do not show as "processing" forever."""
     return await fail_stale()
 
 
 async def backfill_hashes(limit: int = 500) -> int:
-    """Dalga 0'da yüklenmiş belgelerin içerik özetini ve türünü doldurur (kopya tespiti onları da görsün)."""
+    """Fills in the content hash and type of documents uploaded in wave 0 (so duplicate detection sees them too)."""
     rows = await db.fetch_all(
         "SELECT id, stored_path FROM documents WHERE content_hash IS NULL ORDER BY created_at LIMIT %s", (limit,)
     )
@@ -315,7 +316,7 @@ async def _sweep_loop() -> None:
             failed = await fail_stale()
             if failed:
                 log.warning("%d belge yarıda kalmış sayıldı (yaşam işareti eskimiş)", failed)
-        except Exception:  # noqa: BLE001 - süpürücü hiçbir hatada durmasın
+        except Exception:  # noqa: BLE001 - the sweeper must not stop on any error
             log.warning("Yarıda kalan işler taranamadı", exc_info=True)
 
 
@@ -327,7 +328,7 @@ async def startup() -> None:
 
 
 async def shutdown() -> None:
-    """Kapanışta bu sürecin yarım işlerini hemen hataya çeker (süpürücünün süresini beklemeden)."""
+    """At shutdown, fails this process's unfinished jobs immediately (without waiting for the sweeper)."""
     global _sweeper
     if _sweeper is not None:
         _sweeper.cancel()
@@ -340,11 +341,11 @@ async def shutdown() -> None:
         await fail_stale(list(pending))
 
 
-# ---------------------------------------------------------------------------- çıkarılmış metin
+# ---------------------------------------------------------------------------- extracted text
 
 
 async def load_pages(document: dict) -> list[dict]:
-    """Belgenin saklı sayfa metinleri. Dalga 0 belgelerinde saklı metin yoktur: dosyadan çıkarılıp saklanır."""
+    """The document's stored page texts. Wave 0 documents have none: it is extracted from the file and stored."""
     document_id = document["id"]
     sql = "SELECT idx, page, char_start, content FROM document_pages WHERE document_id = %s ORDER BY idx"
     rows = await db.fetch_all(sql, (document_id,))

@@ -1,23 +1,23 @@
--- Her sohbet isteği için bir izleme (trace) kaydı. Yazan: app/rag/tracing.py
+-- One trace record per chat request. Written by: app/rag/tracing.py
 CREATE TABLE IF NOT EXISTS traces (
     id              uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     created_at      timestamptz NOT NULL DEFAULT now(),
-    -- Sohbet silinince izleri de silinir (soru metni izde de durduğu için).
+    -- When a conversation is deleted its traces are deleted too (the question text is kept in the trace as well).
     conversation_id uuid REFERENCES conversations(id) ON DELETE CASCADE,
-    -- Üretilen cevabın mesajı; cevap üretilemediyse NULL.
+    -- The message of the generated answer; NULL if no answer could be generated.
     message_id      bigint REFERENCES messages(id) ON DELETE SET NULL,
     question        text NOT NULL,
     rewritten_query text,
     model           text,
-    -- RagOptions'ın o istekteki çözülmüş hali.
+    -- The resolved RagOptions for that request.
     options         jsonb NOT NULL DEFAULT '{}',
-    -- Aşama süreleri (ms): rewrite_ms, embed_ms, search_ms, first_token_ms, llm_ms, total_ms.
-    -- Yeni aşama eklemek için migration gerekmez; yeni anahtar yazılır.
+    -- Stage durations (ms): rewrite_ms, embed_ms, search_ms, first_token_ms, llm_ms, total_ms.
+    -- Adding a new stage needs no migration; a new key is written.
     timings         jsonb NOT NULL DEFAULT '{}',
-    -- Bulunan parçalar, modele verildiği sırayla:
+    -- The retrieved chunks, in the order given to the model:
     -- [{n, chunk_id, document_id, filename, page, vector_rank, keyword_rank, vector_score, keyword_score, score}]
     hits            jsonb NOT NULL DEFAULT '[]',
-    -- Aşamaların serbest biçimli ek verisi (ör. reranker puanları, genişletilmiş sorgular).
+    -- Free-form extra data from the stages (e.g. reranker scores, expanded queries).
     extra           jsonb NOT NULL DEFAULT '{}',
     error           text
 );

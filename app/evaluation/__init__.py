@@ -1,15 +1,15 @@
-"""Değerlendirme: veri kümeleri, arama ve cevap kalitesi metrikleri, kayıtlı çalıştırmalar.
+"""Evaluation: datasets, search and answer quality metrics, saved runs.
 
-Modüller:
-- `dataset`  : JSONL satırlarını doğrular ve ortak soru biçimine çevirir (saf).
-- `metrics`  : İsabet@K, MRR, nDCG, recall, yüzdelikler ve toplu özet (saf).
-- `checks`   : kurala dayalı cevap kontrolleri: sayı/kod, atıf, çekimserlik, dil (saf).
-- `judge`    : LLM hakemi (doğruluk ve bağlama sadakat).
-- `compare`  : iki çalıştırmanın karşılaştırması (saf).
-- `matrix`   : deney matrisi yapılandırmalarını açar ve doğrular (saf).
-- `report`   : Markdown rapor üretimi (saf).
-- `store`    : veritabanı erişimi.
-- `runner`   : bir soruyu/çalıştırmayı yürütür; arka plan kuyruğu.
+Modules:
+- `dataset`  : validates JSONL lines and converts them to the common question format (pure).
+- `metrics`  : Hit@K, MRR, nDCG, recall, percentiles and the aggregate summary (pure).
+- `checks`   : rule-based answer checks: number/code, citation, abstention, language (pure).
+- `judge`    : LLM judge (correctness and faithfulness to the context).
+- `compare`  : comparison of two runs (pure).
+- `matrix`   : expands and validates experiment matrix configurations (pure).
+- `report`   : Markdown report generation (pure).
+- `store`    : database access.
+- `runner`   : executes a question/run; background queue.
 
-"Saf" modüller veritabanı ve ağ gerektirmez; birim testleri (`tests/unit/test_evaluation_*.py`) bunları sınar.
+"Pure" modules need no database or network; the unit tests (`tests/unit/test_evaluation_*.py`) cover them.
 """

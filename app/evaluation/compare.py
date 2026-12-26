@@ -1,16 +1,16 @@
-"""İki çalıştırmanın karşılaştırması: metrik farkları ve soru bazında iyileşme/gerileme (saf)."""
+"""Comparison of two runs: metric deltas and per-question improvement/regression (pure)."""
 
 from typing import Any
 
-# Küçük olması iyi olan metrikler (fark işareti buna göre yorumlanır).
+# Metrics where lower is better (the sign of the delta is interpreted accordingly).
 LOWER_IS_BETTER = ("false_abstention", "invalid_citations", "retrieval_ok_answer_wrong", "failed")
-# Yalnızca sayım olan alanlar (kaç soru cevaplanabilir, kaçında arama doğru): artması ya da azalması
-# kendi başına iyileşme ya da gerileme değildir; fark gösterilir ama yön işareti verilmez.
+# Fields that are plain counts (how many questions are answerable, in how many the search was right): an
+# increase or decrease is not an improvement or regression by itself; the delta is shown without a direction.
 NEUTRAL = ("answerable", "unanswerable", "retrieval_ok", "total", "questions")
 
 
 def _value(node: Any) -> float | None:
-    """Metrik düğümünden sayı: {rate, count, total} ise oran; sayıysa kendisi."""
+    """Number from a metric node: the rate if it is {rate, count, total}; the value itself if it is a number."""
     if isinstance(node, dict):
         node = node.get("rate")
     if isinstance(node, bool) or not isinstance(node, (int, float)):
@@ -19,7 +19,7 @@ def _value(node: Any) -> float | None:
 
 
 def flatten_metrics(metrics: dict | None) -> dict[str, float]:
-    """Özet metrikleri düz anahtarlara indirger: `retrieval.mrr`, `answers.accuracy`, `latency.llm_ms.p50`..."""
+    """Flattens the summary metrics to flat keys: `retrieval.mrr`, `answers.accuracy`, `latency.llm_ms.p50`..."""
     flat: dict[str, float] = {}
     if not metrics:
         return flat
@@ -40,7 +40,7 @@ def flatten_metrics(metrics: dict | None) -> dict[str, float]:
 
 
 def metric_deltas(base: dict | None, candidate: dict | None) -> list[dict]:
-    """Her ortak metrik için {metric, base, candidate, delta, better}. `better`: True/False/None (değişmedi)."""
+    """For each shared metric {metric, base, candidate, delta, better}. `better`: True/False/None (unchanged)."""
     left, right = flatten_metrics(base), flatten_metrics(candidate)
     rows = []
     for name in sorted(set(left) | set(right)):
@@ -63,7 +63,7 @@ def _correct(result: dict) -> bool | None:
 
 
 def retrieval_change(base: dict, candidate: dict) -> str | None:
-    """'improved' | 'regressed' | 'same'; arama ölçülmemişse None. Küçük sıra daha iyidir, None = bulunamadı."""
+    """'improved' | 'regressed' | 'same'; None if search was not measured. Lower rank is better, None = not found."""
     if base.get("retrieval") is None or candidate.get("retrieval") is None:
         return None
     a, b = _rank(base), _rank(candidate)
@@ -86,7 +86,7 @@ def answer_change(base: dict, candidate: dict) -> str | None:
 
 
 def compare_results(base: list[dict], candidate: list[dict]) -> dict:
-    """Soruları metinlerine göre eşleştirip değişenleri listeler."""
+    """Matches the questions by their text and lists the ones that changed."""
     by_question = {r["question"]: r for r in base}
     seen: set[str] = set()
     questions: list[dict] = []

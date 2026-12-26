@@ -1,4 +1,4 @@
-"""pgvector deposu: vektörler `chunks.embedding` sütununda, HNSW (kosinüs) indeksiyle."""
+"""pgvector store: vectors are in the `chunks.embedding` column, with an HNSW (cosine) index."""
 
 import re
 from collections.abc import Sequence
@@ -23,7 +23,7 @@ def build_sql(filtered: bool = False) -> str:
 
 
 def parse_reloptions(options: Sequence[str] | None) -> dict[str, int]:
-    """`pg_class.reloptions` ("m=16", "ef_construction=64") → sözlük."""
+    """`pg_class.reloptions` ("m=16", "ef_construction=64") → dict."""
     out: dict[str, int] = {}
     for item in options or []:
         match = re.fullmatch(r"(\w+)=(\d+)", item)
@@ -50,7 +50,7 @@ class PgVectorStore(VectorStore):
         if ef_search is None:
             rows = await db.fetch_all(sql, params)
         else:
-            # hnsw.ef_search oturum ayarıdır; yalnızca bu sorguya uygulansın diye transaction içinde verilir.
+            # hnsw.ef_search is a session setting; it is set inside a transaction so it applies to this query only.
             async with db.pool.connection() as conn, conn.transaction():
                 await conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(ef_search),))
                 rows = await (await conn.execute(sql, params)).fetchall()
@@ -65,20 +65,20 @@ class PgVectorStore(VectorStore):
                 (INDEX_NAME,),
             )
             ef = await db.fetch_one("SELECT current_setting('hnsw.ef_search', true) AS ef_search")
-        except Exception as exc:  # noqa: BLE001 - durum uç noktası hata fırlatmaz
+        except Exception as exc:  # noqa: BLE001 - the status endpoint does not raise
             return {"name": self.name, "available": False, "error": f"{type(exc).__name__}: {exc}"}
         options = parse_reloptions(index["reloptions"]) if index else {}
         return {
             "name": self.name,
             "available": True,
             "count": count["n"],
-            # Doğruluk kaynağı bu tablo olduğu için eşitleme gerekmez.
+            # This table is the source of truth, so no sync is needed.
             "sync": {"state": "source", "pending": 0},
             "index": {
                 "type": index["amname"] if index else None,
                 "name": INDEX_NAME,
                 "distance": "cosine",
-                # pgvector varsayılanları: m=16, ef_construction=64, ef_search=40.
+                # pgvector defaults: m=16, ef_construction=64, ef_search=40.
                 "m": options.get("m", 16),
                 "ef_construction": options.get("ef_construction", 64),
                 "ef_search": int(ef["ef_search"]) if ef and ef["ef_search"] else 40,

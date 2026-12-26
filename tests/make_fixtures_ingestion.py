@@ -1,8 +1,8 @@
-"""Belge işleme testleri için örnek dosyaları üretir (backend imajının içinde çalışır).
+"""Generates the sample files for the ingestion tests (runs inside the backend image).
 
     docker compose run --rm --no-deps -v ./tests:/tests backend python /tests/make_fixtures_ingestion.py
 
-Her dosya, aramada yalnızca kendisinde geçen bir bilgi taşır (bkz. tests/smoke_ingestion.py).
+Each file carries a piece of information that search finds only in it (see tests/smoke_ingestion.py).
 """
 
 import csv
@@ -17,7 +17,7 @@ from pptx import Presentation
 OUT = Path(__file__).parent / "fixtures"
 OUT.mkdir(exist_ok=True)
 
-# ------------------------------------------------------------------ 1) HTML (gezinme ve altbilgi gürültüsüyle)
+# ------------------------------------------------------------------ 1) HTML (with navigation and footer noise)
 HTML = """<!DOCTYPE html>
 <html lang="tr">
 <head>
@@ -61,7 +61,7 @@ HTML = """<!DOCTYPE html>
 """
 (OUT / "urun-sayfasi.html").write_text(HTML, encoding="utf-8")
 
-# ------------------------------------------------------------------ 2) PPTX (3 slayt, tablo ve konuşmacı notu)
+# ------------------------------------------------------------------ 2) PPTX (3 slides, a table and speaker notes)
 presentation = Presentation()
 title_layout, content_layout = presentation.slide_layouts[0], presentation.slide_layouts[1]
 
@@ -87,7 +87,7 @@ for r, row in enumerate(rows):
         table.cell(r, c).text = value
 presentation.save(OUT / "yangin-egitimi.pptx")
 
-# ------------------------------------------------------------------ 3) XLSX (2 çalışma sayfası)
+# ------------------------------------------------------------------ 3) XLSX (2 worksheets)
 workbook = Workbook()
 stock = workbook.active
 stock.title = "Depo Stok"
@@ -105,7 +105,7 @@ suppliers.append(["Akın Hırdavat", "Bursa", 4])
 suppliers.append(["Demirtaş Endüstri", "Kayseri", 9])
 workbook.save(OUT / "stok-listesi.xlsx")
 
-# ------------------------------------------------------------------ 4) CSV (noktalı virgül, Türkçe)
+# ------------------------------------------------------------------ 4) CSV (semicolon, Turkish)
 with (OUT / "vardiya-plani.csv").open("w", encoding="utf-8", newline="") as handle:
     writer = csv.writer(handle, delimiter=";")
     writer.writerow(["Personel", "Görev", "Vardiya", "Başlangıç", "Hat"])
@@ -113,7 +113,7 @@ with (OUT / "vardiya-plani.csv").open("w", encoding="utf-8", newline="") as hand
     writer.writerow(["Tolga Ünver", "Bakım teknisyeni", "Sabah", "07:00", "Paketleme hattı 1"])
     writer.writerow(["İpek Çağlar", "Kalite kontrol", "Akşam", "15:00", "Dolum hattı 2"])
 
-# ------------------------------------------------------------------ 5) EPUB (2 bölüm + gezinme belgesi)
+# ------------------------------------------------------------------ 5) EPUB (2 chapters + navigation document)
 CONTAINER = """<?xml version="1.0"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
@@ -159,7 +159,7 @@ with zipfile.ZipFile(OUT / "aricilik-el-kitabi.epub", "w") as archive:
         ),
     )
 
-# ------------------------------------------------------------------ 6) E-posta (.eml: düz metin + HTML + ek)
+# ------------------------------------------------------------------ 6) Email (.eml: plain text + HTML + attachment)
 message = EmailMessage()
 message["Subject"] = "Tedarikçi denetimi takvimi"
 message["From"] = "Nermin Aksoy <nermin.aksoy@ornek-sirket.example>"
@@ -178,8 +178,8 @@ message.add_alternative(
 message.add_attachment(b"%PDF-1.4 sahte ek", maintype="application", subtype="pdf", filename="denetim-formu.pdf")
 (OUT / "denetim-takvimi.eml").write_bytes(message.as_bytes())
 
-# ------------------------------------------------------------------ 7) Taranmış PDF (3 sayfa, yalnızca görsel)
-# OCR'ın sayfa sayfa ilerlediğini ve eşzamanlılık sınırını gözlemek için: her sayfa ayrı OCR ister.
+# ------------------------------------------------------------------ 7) Scanned PDF (3 pages, image only)
+# To observe OCR progressing page by page and the concurrency limit: each page needs its own OCR.
 SCAN_PAGES = [
     "<h1>Depo Sayım Tutanağı</h1><p>Sayım 14 Şubat tarihinde Gebze deposunda yapılmıştır. Sayım ekibi dört "
     "kişiden oluşur ve sayım sabah yedide başlamıştır.</p>",
@@ -199,7 +199,7 @@ for html in SCAN_PAGES:
     scan.new_page(width=A4.width, height=A4.height).insert_image(A4, stream=pix.tobytes("png"))
 scan.save(OUT / "sayim-tutanagi-taranmis.pdf", deflate=True, garbage=3)
 
-# ------------------------------------------------------------------ özet
+# ------------------------------------------------------------------ summary
 for name in [
     "urun-sayfasi.html",
     "yangin-egitimi.pptx",

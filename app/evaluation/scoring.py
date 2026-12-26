@@ -1,10 +1,10 @@
-"""Bir cevabın puanlanması: kurala dayalı kontroller + hakem kararı → nihai karar ve hata türleri (saf).
+"""Scoring an answer: rule-based checks + judge verdict → final verdict and error types (pure).
 
-Nihai doğruluk (`correct`) kuralı:
-- cevapsız soru: model çekimser kaldıysa doğru;
-- anahtar bilgisi (sayı/kod/ifade) olan soru: hepsi cevapta geçiyorsa doğru (hakem kararı yalnızca
-  raporlanır; küçük hakem model sayılarda güvenilir değil, bkz. docs/evaluation-baseline.md);
-- anahtar bilgisi olmayan soru: hakem "correct" dediyse doğru; hakem çalışmadıysa None (ölçülmedi).
+Rule for the final correctness (`correct`):
+- unanswerable question: correct if the model abstained;
+- question with key facts (number/code/phrase): correct if all of them occur in the answer (the judge
+  verdict is only reported; the small judge model is unreliable on numbers, see docs/evaluation-baseline.md);
+- question without key facts: correct if the judge said "correct"; None (not measured) if the judge did not run.
 """
 
 from . import checks
@@ -28,7 +28,7 @@ PURE_ABSTENTION_CHARS = 250
 
 
 def is_pure_abstention(answer: str) -> bool:
-    """Cevap yalnızca "bu bilgi belgelerde yok" mu? (kısa, atıfsız, sayısız ve çekimserlik kalıbı içeriyor)"""
+    """Is the answer only "this is not in the documents"? (short, no citations, no numbers, abstention pattern)"""
     return (
         len(answer) <= PURE_ABSTENTION_CHARS
         and checks.is_abstention(answer)
@@ -38,14 +38,14 @@ def is_pure_abstention(answer: str) -> bool:
 
 
 def score_answer(case: dict, answer: str, hits: list[dict], retrieval: dict | None, judge: dict | None) -> dict:
-    """Bir cevabın tüm ölçümleri. `judge`: {"correctness": {...}, "faithfulness": {...}} ya da None."""
+    """All measurements of one answer. `judge`: {"correctness": {...}, "faithfulness": {...}} or None."""
     answerable = bool(case.get("answerable", True))
     key_facts = case.get("key_facts") or []
     abstained = checks.is_abstention(answer)
     facts = checks.check_facts(answer, key_facts) if answerable and key_facts else None
     citations = checks.check_citations(answer, hits, case)
     if not answerable:
-        # Cevapsız soruda doğru davranış atıfsız "bilmiyorum"dur; atıf doğruluğu ölçülmez.
+        # For an unanswerable question the right behaviour is an uncited "I don't know"; citations are not scored.
         citations["ok"] = None
 
     answer_language = checks.detect_language(answer)
@@ -79,7 +79,7 @@ def score_answer(case: dict, answer: str, hits: list[dict], retrieval: dict | No
 
 
 def error_tags(metrics: dict | None, error: str | None = None) -> list[str]:
-    """Bir sonucun hata türleri (boş liste: sorun yok). İlk etiket asıl nedeni gösterir."""
+    """Error types of a result (empty list: no problem). The first tag shows the root cause."""
     if error:
         return ["generation_error"]
     if not metrics:

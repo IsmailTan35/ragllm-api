@@ -1,4 +1,4 @@
-"""İzleme (trace) kayıtları: her sohbet isteğinin aşama süreleri ve bulunan parçalar; süzme ve yeniden çalıştırma."""
+"""Trace records: the stage durations and retrieved chunks of every chat request; filtering and replay."""
 
 from datetime import datetime
 from typing import Any, Literal
@@ -18,7 +18,7 @@ from . import _settings_store as store
 router = APIRouter(prefix="/api/traces", tags=["izleme"])
 
 _FEEDBACK = "(SELECT CASE WHEN f.rating > 0 THEN 'up' ELSE 'down' END FROM feedback f WHERE f.trace_id = t.id LIMIT 1)"
-# Bugünkü liste alanları + ekler (feedback, no_answer, interrupted, warning_count, replay_of).
+# The current list fields + additions (feedback, no_answer, interrupted, warning_count, replay_of).
 _SUMMARY = (
     "t.id, t.created_at, t.conversation_id, t.message_id, t.question, t.rewritten_query, t.model, "
     "t.options, t.timings, jsonb_array_length(t.hits) AS hit_count, t.error, "
@@ -43,7 +43,7 @@ def build_filters(
     no_answer: bool | None = None,
     q: str | None = None,
 ) -> tuple[str, list[Any]]:
-    """Süzgeçlerden WHERE cümlesi ve parametreleri (saf fonksiyon)."""
+    """WHERE clause and its parameters from the filters (pure function)."""
     where: list[str] = []
     params: list[Any] = []
 
@@ -97,10 +97,10 @@ async def list_traces(
     no_answer: bool | None = None,
     q: str | None = Query(default=None, min_length=1, max_length=200),
 ):
-    """Yeniden eskiye bir sayfa. Liste öğelerinde parçalar yoktur (`hit_count` vardır); ayrıntı tekil uçtadır.
+    """One page, newest first. List items have no chunks (they have `hit_count`); details are on the single endpoint.
 
-    Süzgeçler: tarih aralığı (`date_from`, `date_to`; ISO 8601), `model`, `has_error`, `feedback`
-    (up | down | any | none), süre eşiği (`min_total_ms`, `max_total_ms`), `no_answer`, soru metni (`q`).
+    Filters: date range (`date_from`, `date_to`; ISO 8601), `model`, `has_error`, `feedback`
+    (up | down | any | none), duration threshold (`min_total_ms`, `max_total_ms`), `no_answer`, question text (`q`).
     """
     where, params = build_filters(
         conversation_id=conversation_id,
@@ -124,7 +124,7 @@ async def list_traces(
 
 @router.get("/models")
 async def list_trace_models():
-    """İzlerde geçen model adları (süzgeç listesi için)."""
+    """The model names that appear in the traces (for the filter list)."""
     rows = await db.fetch_all(
         "SELECT model, count(*) AS count FROM traces WHERE model IS NOT NULL GROUP BY model ORDER BY count DESC"
     )
@@ -147,26 +147,26 @@ async def get_trace(trace_id: UUID):
 
 @router.delete("/{trace_id}", status_code=204)
 async def delete_trace(trace_id: UUID):
-    """Tek bir izi siler (ör. yeniden çalıştırma denemeleri). Sohbetin mesajları etkilenmez."""
+    """Deletes a single trace (e.g. replay attempts). The conversation's messages are not affected."""
     if not await db.execute("DELETE FROM traces WHERE id = %s", (trace_id,)):
         raise HTTPException(404, "İz bulunamadı")
 
 
 class ReplayRequest(BaseModel):
-    # İzin kayıtlı seçeneklerinin üstüne yazılan alanlar; boşsa aynı seçenekler.
+    # Fields written over the trace's saved options; the same options if empty.
     options: RagOptions | None = None
     generation: GenerationOptions | None = None
-    # true: `/api/chat` ile aynı NDJSON akışı (`meta` olayı olmadan); false: tek JSON cevabı.
+    # true: the same NDJSON stream as `/api/chat` (without the `meta` event); false: a single JSON response.
     stream: bool = False
 
 
 @router.post("/{trace_id}/replay")
 async def replay_trace(trace_id: UUID, body: ReplayRequest | None = None):
-    """Bir izin sorusunu aynı ya da değiştirilmiş seçeneklerle yeniden çalıştırır.
+    """Replays a trace's question with the same or modified options.
 
-    Sohbete mesaj eklenmez; yeni bir iz kaydedilir (`extra.replay_of` özgün izi gösterir, `conversation_id`
-    boştur). Taban, izin o andaki çözülmüş seçenekleridir (bugünkü ayarlar değil). Sohbet geçmişi yeniden
-    verilmez: takip sorularında özgün soru yerine izdeki yeniden yazılmış arama sorgusu sorulur.
+    No message is added to the conversation; a new trace is saved (`extra.replay_of` points to the original trace,
+    `conversation_id` is empty). The base is the trace's resolved options at that time (not today's settings). The
+    history is not replayed: for follow-up questions the trace's rewritten search query is asked, not the original.
     """
     body = body or ReplayRequest()
     trace = await tracing.get_trace(trace_id)

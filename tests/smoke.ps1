@@ -1,9 +1,9 @@
-# Backend smoke testi (uctan uca). Proje kokunden ya da herhangi bir yerden calistirilabilir:
+# Backend smoke test (end to end). Can be run from the project root or from anywhere:
 #     powershell -ExecutionPolicy Bypass -File tests\smoke.ps1
-# Gerekenler: postgres, ollama ve backend servisleri calisiyor olmali
+# Requirements: the postgres, ollama and backend services must be running
 #     docker compose up -d --build postgres ollama ollama-pull backend
-# Host'ta Python gerekmez; testler backend imajinin icinde, compose aginda calisir.
-# Not: bu dosya PowerShell 5.1 uyumlulugu icin bilerek ASCII tutuldu.
+# No Python needed on the host; the tests run inside the backend image, on the compose network.
+# Note: this file is intentionally kept ASCII for PowerShell 5.1 compatibility.
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -12,7 +12,7 @@ Set-Location $root
 $failed = 0
 
 function Invoke-InBackendImage([string[]]$PyArgs) {
-    # Yeni bir gecici konteyner: calisan backend'e dokunmaz, tests klasorunu baglar.
+    # A new temporary container: does not touch the running backend, mounts the tests folder.
     docker compose run --rm --no-deps -T -e PYTHONWARNINGS=ignore -v "${root}\tests:/tests" -v "ragllm_uploads:/data/uploads:ro" backend python @PyArgs | Out-Host
     return $LASTEXITCODE
 }

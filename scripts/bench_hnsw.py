@@ -1,16 +1,17 @@
-"""HNSW parametrelerinin (m, ef_construction, ef_search) recall ve gecikmeye etkisi: pgvector ve Qdrant.
+"""Effect of the HNSW parameters (m, ef_construction, ef_search) on recall and latency: pgvector and Qdrant.
 
-Değerlendirme kümesi (30 parça) HNSW'yi ölçmek için çok küçüktür: PostgreSQL indeksi kullanmaz, Qdrant
-tam tarama yapar. Bu betik bu yüzden **sentetik** bir küme üretir: `--clusters` rastgele merkezin
-çevresine dağılmış `--vectors` birim vektör (boyut `EMBED_DIM`) ve aynı dağılımdan `--queries` sorgu.
-Gerçek embedding'lerin dağılımını taklit etmez; amaç parametrelerin yönünü ve iki deponun aynı veride
-nasıl davrandığını görmektir.
+The evaluation set (30 chunks) is too small to measure HNSW: PostgreSQL does not use the index and Qdrant
+does a full scan. So this script generates a **synthetic** set: `--vectors` unit vectors (dimension
+`EMBED_DIM`) scattered around `--clusters` random centres, and `--queries` queries from the same
+distribution. It does not imitate the distribution of real embeddings; the goal is to see the direction of
+the parameters and how the two stores behave on the same data.
 
-Her (m, ef_construction) için indeks kurulur (süre ve boyut ölçülür); her ef_search için tüm sorgular
-çalıştırılır: recall@K (tam aramanın ilk K sonucuna göre) ve sorgu gecikmesi (p50/p95, istemci tarafı).
+For each (m, ef_construction) an index is built (time and size are measured); for each ef_search all
+queries are run: recall@K (against the first K results of the exact search) and query latency (p50/p95,
+client side).
 
-Kendi geçici tablosunu (`bench_hnsw_vectors`) ve Qdrant koleksiyonunu (`bench_hnsw`) kullanır, sonunda
-siler; `chunks` tablosuna ve asıl koleksiyona dokunmaz.
+It uses its own temporary table (`bench_hnsw_vectors`) and Qdrant collection (`bench_hnsw`) and deletes
+them at the end; it does not touch the `chunks` table or the real collection.
 
     docker compose exec -T backend python -m scripts.bench_hnsw
     docker compose exec -T backend python -m scripts.bench_hnsw --vectors 20000 --stores pgvector
@@ -41,7 +42,7 @@ def unit(values: list[float]) -> array:
 
 
 def make_data(count: int, queries: int, clusters: int, dim: int, spread: float, seed: int):
-    """Kümelenmiş birim vektörler. `spread`: merkez çevresindeki gürültünün ölçeği (boyuttan bağımsız)."""
+    """Clustered unit vectors. `spread`: scale of the noise around the centre (independent of the dimension)."""
     rng = random.Random(seed)
     sigma = spread / math.sqrt(dim)
     centers = [unit([rng.gauss(0, 1) for _ in range(dim)]) for _ in range(clusters)]
@@ -155,7 +156,7 @@ async def bench_qdrant(vectors, queries, k: int, repeat: int) -> list[dict]:
                 config = {
                     "vectors": {"size": len(vectors[0]), "distance": "Cosine"},
                     "hnsw_config": {"m": m, "ef_construct": efc},
-                    # Tek segment: ölçüm segment sayısından etkilenmesin.
+                    # Single segment: so the measurement is not affected by the segment count.
                     "optimizers_config": {"default_segment_number": 1, "indexing_threshold": 1000},
                 }
                 await call("PUT", f"/collections/{COLLECTION}", json=config)
@@ -166,7 +167,7 @@ async def bench_qdrant(vectors, queries, k: int, repeat: int) -> list[dict]:
                     await call(
                         "PUT", f"/collections/{COLLECTION}/points", params={"wait": "true"}, json={"points": points}
                     )
-                # İndeksleme arka planda sürer; bitene kadar (en çok 5 dakika) bekle.
+                # Indexing continues in the background; wait until it finishes (at most 5 minutes).
                 while True:
                     info = await call("GET", f"/collections/{COLLECTION}")
                     indexed = info.get("indexed_vectors_count") or 0

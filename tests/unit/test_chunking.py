@@ -1,4 +1,4 @@
-"""Parçalama: sınırlar, örtüşme, boş girdi, Türkçe karakter."""
+"""Chunking: boundaries, overlap, empty input, Turkish characters."""
 
 import pytest
 
@@ -30,7 +30,7 @@ def test_chunks_never_exceed_size_plus_overlap():
     size, overlap = 300, 60
     chunks = chunk_text(text, size, overlap)
     assert len(chunks) > 5
-    # Bir parça: önceki parçadan taşınan en fazla `overlap` karakter + en fazla `size` karakter.
+    # A chunk: at most `overlap` characters carried over from the previous chunk + at most `size` characters.
     assert max(len(c) for c in chunks) <= size + overlap
     assert all(c == c.strip() and c for c in chunks)
 
@@ -39,7 +39,7 @@ def test_without_overlap_chunks_fit_in_size_and_cover_text():
     text = TURKISH * 20
     chunks = chunk_text(text, 250, 0)
     assert max(len(c) for c in chunks) <= 250
-    # Örtüşme yokken parçalar metni kayıpsız ve tekrarsız kaplar (parça uçlarındaki boşluk dışında).
+    # With no overlap, the chunks cover the text without loss or repetition (except whitespace at chunk ends).
     assert "".join(c.replace(" ", "") for c in chunks) == text.replace(" ", "").strip()
 
 
@@ -55,12 +55,12 @@ def test_prefers_sentence_boundaries_inside_long_paragraph():
     text = " ".join(f"Bu {i}. cümledir ve yeterince uzundur." for i in range(30))
     chunks = chunk_text(text, 120, 0)
     assert len(chunks) > 3
-    # Son parça dışında her parça cümle sonunda biter.
+    # Every chunk except the last ends at a sentence end.
     assert all(c.endswith(".") for c in chunks)
 
 
 def _shared(previous: str, current: str) -> int:
-    """Önceki parçanın sonu ile yeni parçanın başının ortak olduğu en uzun kısım (karakter)."""
+    """The longest part shared by the end of the previous chunk and the start of the new one (characters)."""
     return max((n for n in range(1, len(current) + 1) if previous.endswith(current[:n])), default=0)
 
 
@@ -69,9 +69,9 @@ def test_overlap_repeats_tail_of_previous_chunk_at_word_boundary():
     chunks = chunk_text(" ".join(words), 200, 50)
     assert len(chunks) > 3
     for previous, current in zip(chunks, chunks[1:], strict=False):
-        # Yeni parça, öncekinin son en fazla 50 karakterini tekrar eder...
+        # The new chunk repeats at most the last 50 characters of the previous one...
         assert 0 < _shared(previous, current) <= 50
-        # ...ve yarım kelimeyle değil, tam bir kelimeyle başlar.
+        # ...and starts with a whole word, not half a word.
         assert current.split(" ")[0] in words
 
 
@@ -92,7 +92,7 @@ def test_turkish_characters_survive_and_are_counted_as_single_characters():
     assert max(len(c) for c in chunks) <= 130
     assert set("".join(chunks)) == set("ğüşıöçĞÜŞİÖÇ ")
     assert "".join(chunks).count("İ") == 50
-    # Hiçbir parça çok baytlı bir karakterin ortasından bölünmüş olamaz: UTF-8'e sorunsuz çevrilir.
+    # No chunk can be split in the middle of a multi-byte character: it converts to UTF-8 cleanly.
     for chunk in chunks:
         assert chunk.encode("utf-8").decode("utf-8") == chunk
 

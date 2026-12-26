@@ -1,12 +1,12 @@
-"""LLM hakemi: cevabın referansa göre doğruluğu ve getirilen bağlama sadakati.
+"""LLM judge: correctness of the answer against the reference and faithfulness to the retrieved context.
 
-Hakem de yerel küçük bir modeldir (varsayılan: cevap modeliyle aynı). Bu yüzden:
-- her çağrı tek bir soruya bakar ve yapılandırılmış JSON döndürür (`reason` önce, `verdict` sonra);
-- sıcaklık 0 ve sabit tohum kullanılır;
-- sayı ve kodlarda karar hakeme bırakılmaz (bkz. `checks.check_facts`);
-- güvenilirliği elle etiketlenmiş örneklerle ölçülür (bkz. `calibration`, eval/judge-calibration.jsonl).
+The judge is a small local model too (default: the same as the answer model). Therefore:
+- each call looks at a single question and returns structured JSON (`reason` first, then `verdict`);
+- temperature 0 and a fixed seed are used;
+- for numbers and codes the decision is not left to the judge (see `checks.check_facts`);
+- its reliability is measured with hand-labelled examples (see `calibration`, eval/judge-calibration.jsonl).
 
-İstemci bu modüle özeldir (Ollama'nın `format` alanı gerektiği için `app.llm.ollama.chat` kullanılmaz).
+The client is private to this module (`app.llm.ollama.chat` is not used because Ollama's `format` field is needed).
 """
 
 import json
@@ -20,7 +20,7 @@ from . import checks
 
 CORRECTNESS_VERDICTS = ("correct", "partial", "incorrect", "abstained")
 FAITHFULNESS_VERDICTS = ("faithful", "partial", "unfaithful")
-# Hakeme verilen her parçadan alınan en fazla karakter (bağlam penceresini taşırmamak için).
+# Maximum characters taken from each chunk given to the judge (to avoid overflowing the context window).
 CONTEXT_CHARS = 1600
 MAX_OUTPUT_TOKENS = 220
 
@@ -90,7 +90,7 @@ def _schema(verdicts: tuple[str, ...]) -> dict:
 
 
 def parse_verdict(raw: str, verdicts: tuple[str, ...]) -> dict:
-    """Hakem çıktısını {"verdict", "reason"} biçimine çevirir; çözülemezse verdict None olur (saf)."""
+    """Converts the judge output to the {"verdict", "reason"} form; verdict is None if it cannot be parsed (pure)."""
     reason = ""
     try:
         data = json.loads(raw)
@@ -101,7 +101,7 @@ def parse_verdict(raw: str, verdicts: tuple[str, ...]) -> dict:
                 return {"verdict": verdict, "reason": reason[:500]}
     except ValueError:
         pass
-    # JSON bozuksa metinde geçen ilk geçerli karar kelimesine düş ("unfaithful", "faithful"dan önce aranır).
+    # If the JSON is broken, fall back to the first valid verdict word in the text ("unfaithful" wins over "faithful").
     lowered = raw.lower()
     found = [(lowered.find(v), -len(v), v) for v in verdicts if re.search(rf"(?<![a-z]){v}(?![a-z])", lowered)]
     if found:
@@ -144,7 +144,7 @@ def correctness_message(question: str, expected_answer: str | None, answer: str,
 
 
 def faithfulness_message(hits: list[dict], answer: str, numbers: list[int] | None = None) -> str:
-    """`numbers`: parçaların özgün atıf numaraları (yalnızca atıf yapılan parçalar verildiğinde)."""
+    """`numbers`: the chunks' original citation numbers (when only the cited chunks are given)."""
     numbers = numbers or list(range(1, len(hits) + 1))
     if hits:
         context = "\n\n".join(
@@ -172,13 +172,14 @@ async def judge_faithfulness(
 
 
 async def assess_faithfulness(hits: list[dict], answer: str, model: str | None = None, two_step: bool = True) -> dict:
-    """Bağlama sadakat ve atıf desteği: {"faithfulness": {...}, "citation_support": {...} | None}.
+    """Faithfulness to the context and citation support: {"faithfulness": {...}, "citation_support": {...} | None}.
 
-    Küçük hakem model uzun bağlamda (K parça) desteği sık sık gözden kaçırıyor. Bu yüzden iki adım:
-    1. Hakeme yalnızca cevabın atıf yaptığı parçalar verilir. "faithful" derse cevap hem atıflarıyla
-       destekleniyordur (`citation_support`) hem de, bu parçalar bağlamın parçası olduğundan, bağlama sadıktır.
-    2. Demezse tüm parçalarla yeniden sorulur; sadakat kararı bu ikinci cevaptır.
-    Atıf yoksa ya da tüm parçalara atıf yapılmışsa tek çağrı yapılır. `two_step=False` her zaman tüm bağlamı verir.
+    The small judge model often misses the support in a long context (K chunks). Hence two steps:
+    1. The judge gets only the chunks the answer cites. If it says "faithful", the answer is supported by its
+       citations (`citation_support`) and, since those chunks are part of the context, faithful to the context.
+    2. Otherwise it is asked again with all chunks; the faithfulness verdict is that second answer.
+    If there is no citation or every chunk is cited, a single call is made. `two_step=False` always gives
+    the full context.
     """
     cited = [n for n in checks.parse_citations(answer) if 1 <= n <= len(hits)]
     if not two_step or not cited or len(cited) == len(hits):
@@ -192,11 +193,11 @@ async def assess_faithfulness(hits: list[dict], answer: str, model: str | None =
     return {"faithfulness": {**second, "context": "all"}, "citation_support": first}
 
 
-# ---------------------------------------------------------------- güvenilirlik sınaması
+# ---------------------------------------------------------------- reliability check
 
 
 def agreement(pairs: list[tuple[str, str]]) -> dict:
-    """(insan etiketi, hakem kararı) çiftlerinden uyum oranı ve Cohen kappa (saf)."""
+    """Agreement rate and Cohen's kappa from (human label, judge verdict) pairs (pure)."""
     total = len(pairs)
     if not total:
         return {"n": 0, "agreement": None, "kappa": None, "confusion": {}}
@@ -216,11 +217,11 @@ def agreement(pairs: list[tuple[str, str]]) -> dict:
 
 
 async def calibrate(items: list[dict], model: str | None = None, two_step: bool = True) -> dict:
-    """Elle etiketlenmiş örneklerde hakemi çalıştırır ve uyumu ölçer.
+    """Runs the judge on hand-labelled examples and measures the agreement.
 
-    Her örnek: {"question", "expected_answer", "answer", "answerable"?, "context": [metin...],
+    Each example: {"question", "expected_answer", "answer", "answerable"?, "context": [text...],
     "human_correct": correct|partial|incorrect|abstained, "human_faithful": faithful|partial|unfaithful}.
-    İkili uyum da verilir (doğru / doğru değil): pratikte kullanılan ayrım budur.
+    Binary agreement is reported too (correct / not correct): that is the distinction used in practice.
     """
     correctness: list[tuple[str, str]] = []
     faithfulness: list[tuple[str, str]] = []

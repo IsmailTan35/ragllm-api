@@ -1,8 +1,8 @@
-"""Model yönetimi: Ollama'daki modelleri listeleme, indirme (ilerleme akışıyla), silme ve varsayılan
-sohbet modelini seçme.
+"""Model management: listing the models in Ollama, pulling (with a progress stream), deleting, and choosing
+the default chat model.
 
-Embedding modeli buradan değiştirilemez: vektör boyutu tablo şemasına yazılıdır ve farklı modellerin
-vektörleri birbiriyle karşılaştırılamaz (bkz. README "Model değiştirme").
+The embedding model cannot be changed from here: the vector dimension is written into the table schema and
+vectors from different models cannot be compared with each other (see the README section on changing models).
 """
 
 import re
@@ -25,7 +25,7 @@ EMBEDDING_LOCKED = (
     "Embedding modeli bu uç noktadan değiştirilemez. Vektör boyutu (EMBED_DIM={dim}) tablo şemasına "
     "yazılıdır ve farklı modellerin vektörleri birbiriyle karşılaştırılamaz; model değişirse kayıtlı tüm "
     "parçaların yeniden embedding'i gerekir. Değiştirmek için .env içinde EMBED_MODEL ve EMBED_DIM "
-    "değerlerini güncelleyin, veritabanını sıfırlayın ve belgeleri yeniden yükleyin (README: Model değiştirme)."
+    "değerlerini güncelleyin, veritabanını sıfırlayın ve belgeleri yeniden yükleyin (README: Changing models)."
 )
 
 
@@ -39,7 +39,7 @@ async def _defaults() -> dict:
     chat_model = overrides["rag"].get("model") or env.llm_model
     return {
         "chat_model": chat_model,
-        # settings: /api/settings ya da PUT /api/models/default ile seçildi; env: LLM_MODEL ortam değişkeni.
+        # settings: chosen via /api/settings or PUT /api/models/default; env: the LLM_MODEL environment variable.
         "chat_model_source": "settings" if overrides["rag"].get("model") else "env",
         "env_chat_model": env.llm_model,
         "embedding_model": env.embed_model,
@@ -54,14 +54,14 @@ def _annotate(model: dict, defaults: dict) -> dict:
         **model,
         "is_default_chat": ollama.same_model(model["name"], defaults["chat_model"]),
         "is_embedding_model": ollama.same_model(model["name"], defaults["embedding_model"]),
-        # Sohbet için istek bazında (`options.model`) ve varsayılan olarak seçilebilir mi?
+        # Can it be selected for chat per request (`options.model`) and as the default?
         "selectable": model["kind"] == "chat",
     }
 
 
 @router.get("")
 async def list_models(kind: Literal["chat", "embedding"] | None = None):
-    """İndirilmiş modeller: boyut, aile, bağlam penceresi, bellekte mi, yaklaşık VRAM; sohbet ve embedding ayrımı."""
+    """Pulled models: size, family, context window, loaded or not, approximate VRAM; split into chat and embedding."""
     try:
         models = await ollama.list_models()
     except ollama.OllamaError as exc:
@@ -87,13 +87,13 @@ async def get_default():
 class DefaultRequest(BaseModel):
     chat_model: str | None = Field(default=None, pattern=MODEL_NAME)
     embedding_model: str | None = None
-    # Ekran kartına sığmayacağı tahmin edilen modeli yine de varsayılan yap.
+    # Make the model the default even though it is estimated not to fit on the GPU.
     force: bool = False
 
 
 @router.put("/default")
 async def set_default(body: DefaultRequest):
-    """Varsayılan sohbet modelini seçer (çalışma zamanı ayarı `rag.model`). Embedding modeli değiştirilemez."""
+    """Chooses the default chat model (the runtime setting `rag.model`). The embedding model cannot be changed."""
     if body.embedding_model and not ollama.same_model(body.embedding_model, env.embed_model):
         raise HTTPException(
             409, {"message": EMBEDDING_LOCKED.format(dim=env.embed_dim), "code": "embedding_model_locked"}
@@ -133,7 +133,7 @@ async def set_default(body: DefaultRequest):
 
 @router.delete("/default")
 async def reset_default():
-    """Varsayılan sohbet modelini LLM_MODEL ortam değişkenine döndürür."""
+    """Resets the default chat model to the LLM_MODEL environment variable."""
     overrides = await store.load_overrides()
     await store.save_overrides("rag", {k: v for k, v in overrides["rag"].items() if k != "model"})
     return await _defaults()
@@ -145,9 +145,9 @@ class PullRequest(BaseModel):
 
 @router.post("/pull")
 async def pull_model(body: PullRequest):
-    """Modeli Ollama kütüphanesinden indirir; ilerlemeyi NDJSON olarak akıtır:
-    `progress{status, digest, total, completed, percent}`..., sonda `done{model}` ya da `error{message, code}`.
-    İstemci bağlantıyı keserse indirme durur; aynı istek kaldığı yerden sürdürür."""
+    """Pulls the model from the Ollama library; streams the progress as NDJSON:
+    `progress{status, digest, total, completed, percent}`..., and at the end `done{model}` or `error{message, code}`.
+    If the client disconnects the pull stops; the same request resumes where it left off."""
 
     async def stream():
         last: tuple | None = None
@@ -155,7 +155,7 @@ async def pull_model(body: PullRequest):
             async for item in ollama.pull_stream(body.name):
                 total, completed = item.get("total"), item.get("completed")
                 percent = round(100 * completed / total, 1) if total and completed is not None else None
-                # Ollama saniyede onlarca satır gönderir; yalnızca durum ya da tam yüzde değişince ilet.
+                # Ollama sends dozens of lines per second; forward only when the status or the whole percent changes.
                 key = (item.get("status"), item.get("digest"), int(percent) if percent is not None else None)
                 if key == last:
                     continue
@@ -180,7 +180,7 @@ async def pull_model(body: PullRequest):
 
 @router.delete("/{name:path}")
 async def delete_model(name: str):
-    """Modeli Ollama'dan siler. Embedding modeli ve varsayılan sohbet modeli silinemez."""
+    """Deletes the model from Ollama. The embedding model and the default chat model cannot be deleted."""
     if not re.match(MODEL_NAME, name):
         raise HTTPException(422, "Geçersiz model adı")
     defaults = await _defaults()

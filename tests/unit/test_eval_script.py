@@ -1,4 +1,4 @@
-"""Değerlendirme betiğinin saf kısımları: komut satırı, eşleşme, özet."""
+"""Pure parts of the evaluation script: command line, matching, summary."""
 
 import pytest
 

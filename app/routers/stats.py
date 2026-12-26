@@ -1,5 +1,5 @@
-"""İstatistikler: sayılar, günlük soru sayısı, aşama gecikmeleri, model kullanımı, geri bildirim oranı,
-en çok kaynak gösterilen belgeler ve "bulunamadı" oranı. Kaynak: `traces`, `messages`, `feedback`."""
+"""Statistics: counts, daily question count, stage latencies, model usage, feedback rate,
+the most cited documents and the "not found" rate. Source: `traces`, `messages`, `feedback`."""
 
 from fastapi import APIRouter, Query
 
@@ -8,7 +8,7 @@ from ..llm import ollama
 
 router = APIRouter(prefix="/api/stats", tags=["istatistik"])
 
-# İz yeniden çalıştırmaları (replay) kullanıcı sorusu değildir; kullanım istatistiklerine katılmaz.
+# Trace replays are not user questions; they are left out of the usage statistics.
 _REAL = "NOT (t.extra ? 'replay_of')"
 _PERIOD = "t.created_at >= now() - make_interval(days => %(days)s)"
 
@@ -19,8 +19,8 @@ def ratio(part: int, whole: int) -> float | None:
 
 @router.get("")
 async def stats(days: int = Query(default=30, ge=1, le=365), top: int = Query(default=10, ge=1, le=50)):
-    """`days`: günlük dağılım, gecikme, model, geri bildirim ve belge istatistiklerinin kapsadığı gün sayısı.
-    `counts` her zaman tüm veriyi sayar."""
+    """`days`: the number of days covered by the daily breakdown, latency, model, feedback and document statistics.
+    `counts` always counts all the data."""
     params = {"days": days, "top": top}
 
     counts = await db.fetch_one(
@@ -50,7 +50,7 @@ async def stats(days: int = Query(default=30, ge=1, le=365), top: int = Query(de
         params,
     )
 
-    # Aşama adları izdeki anahtarlardan gelir; yeni bir aşama (ör. rerank_ms) kendiliğinden görünür.
+    # Stage names come from the keys in the trace; a new stage (e.g. rerank_ms) shows up automatically.
     latency_rows = await db.fetch_all(
         f"""
         SELECT e.key,
@@ -123,8 +123,8 @@ async def stats(days: int = Query(default=30, ge=1, le=365), top: int = Query(de
     )
     rated = feedback["up"] + feedback["down"]
 
-    # citations: cevapta gerçekten atıf yapılan ([n]) kaynak sayısı; retrieved: modele verilen parça sayısı.
-    # Kaynak doğrulamadan önce kaydedilmiş eski mesajlarda `used` alanı yoktur ve atıf sayılmaz.
+    # citations: number of sources actually cited ([n]) in the answer; retrieved: number of chunks given to the model.
+    # Old messages saved before source verification have no `used` field and are not counted as citations.
     top_documents = await db.fetch_all(
         """
         SELECT s->>'document_id' AS document_id,
@@ -150,8 +150,8 @@ async def stats(days: int = Query(default=30, ge=1, le=365), top: int = Query(de
             "error_rate": ratio(answers["errors"], answers["total"]),
             "interrupted_rate": ratio(answers["interrupted"], answers["total"]),
         },
-        # "Bulunamadı": LLM çağrılmadan verilen hazır cevap ya da modelin kaynak göstermeden
-        # "bu bilgi belgelerde yok" demesi (kalıp eşleşmesiyle saptanır; yaklaşık değerdir).
+        # "Not found": the canned answer given without calling the LLM, or the model saying
+        # "this information is not in the documents" with no citation (found by pattern matching; approximate).
         "no_answer": {
             "count": answers["no_answer"],
             "answered": answers["answered"],
@@ -162,7 +162,7 @@ async def stats(days: int = Query(default=30, ge=1, le=365), top: int = Query(de
             "down": feedback["down"],
             "rated": rated,
             "answers": feedback["answers"],
-            # Geri bildirim verilen cevapların oranı ve verilenler içinde beğeni oranı.
+            # The share of answers that got feedback, and the share of likes among those.
             "rate": ratio(rated, feedback["answers"]),
             "satisfaction": ratio(feedback["up"], rated),
             "down_reasons": reasons,

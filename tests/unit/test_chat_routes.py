@@ -1,4 +1,4 @@
-"""Sohbet/ürün router'larının saf yardımcıları ve uç noktaların varlığı (veritabanı gerektirmez)."""
+"""Pure helpers of the chat/product routers and the existence of the endpoints (needs no database)."""
 
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -45,7 +45,7 @@ def test_new_endpoints_are_registered():
 
 
 def test_fixed_paths_are_matched_before_parameterized_ones():
-    # "/search" ve "/default" bir kimlik ya da model adı sanılmamalı.
+    # "/search" and "/default" must not be mistaken for an id or a model name.
     def index(router, path, method):
         return next(i for i, r in enumerate(router.routes) if r.path == path and method in r.methods)
 
@@ -82,7 +82,7 @@ def test_snippet_centers_on_match_and_falls_back_to_start():
     cut = conversations.snippet(text, "xr-2040", radius=10)
     assert cut.startswith("…") and cut.endswith("…") and "XR-2040" in cut and len(cut) < 40
     assert conversations.snippet("kısa metin", "kısa") == "kısa metin"
-    # Eşleşme bulunamazsa (ör. veritabanının büyük/küçük harf kuralı farklıysa) metnin başı döner.
+    # If no match is found (e.g. the database's case rule differs), the start of the text is returned.
     assert conversations.snippet("x" * 500, "yok", radius=20) == "x" * 40 + "…"
     assert conversations.snippet("satır\n\n  sonu", "sonu") == "satır sonu"
 

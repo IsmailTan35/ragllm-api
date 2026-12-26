@@ -1,5 +1,5 @@
-"""Sorgu genişletme ve reranker aşamaları ile yeni seçeneklerin hattan geçişi. Ollama, reranker ve
-veritabanı sahte fonksiyonlarla değiştirilir."""
+"""Query expansion and reranker stages, and the new options' path through the pipeline. Ollama, the reranker and
+the database are replaced with fake functions."""
 
 import asyncio
 import json
@@ -70,7 +70,7 @@ def run(question: str, **options):
     return asyncio.run(pipeline.search(question, RagOptions(**options)))
 
 
-# ---------------------------------------------------------------- seçenekler
+# ---------------------------------------------------------------- options
 
 
 def test_new_options_reach_retrieval(fakes):
@@ -100,14 +100,14 @@ def test_search_request_maps_to_options():
     body = SearchRequest(query="soru", rerank=True, query_expansion="hyde", vector_store="qdrant", keyword_weight=0)
     options = body.options()
     assert (options.rerank, options.query_expansion, options.vector_store) == (True, "hyde", "qdrant")
-    # 0 geçerli bir değerdir; None gibi yok sayılmamalı.
+    # 0 is a valid value; it must not be ignored like None.
     assert options.keyword_weight == 0
-    # Verilmeyenler RagOptions varsayılanlarında kalır.
+    # Those not given stay at the RagOptions defaults.
     assert options.rrf_k == retrieval.RRF_K and options.mode == "hybrid"
     assert SearchRequest(query="soru").options().model_dump() == RagOptions().model_dump()
 
 
-# ---------------------------------------------------------------- sorgu genişletme: ayrıştırma
+# ---------------------------------------------------------------- query expansion: parsing
 
 
 def test_parse_queries_strips_list_markers_and_quotes():
@@ -137,7 +137,7 @@ def test_clean_hypothetical():
     assert len(expansion.clean_hypothetical("kelime " * 1000)) <= expansion.MAX_HYDE_CHARS
 
 
-# ---------------------------------------------------------------- sorgu genişletme: aşama
+# ---------------------------------------------------------------- query expansion: stage
 
 
 def test_no_expansion_by_default(fakes):
@@ -172,7 +172,7 @@ def test_multi_query_adds_variants_and_embeds_all_in_one_call(fakes):
         ],
     }
     assert "expand_ms" in ctx.trace.timings
-    # ctx.query (kaynak olayında ve reranker'da kullanılan sorgu) özgün soru olarak kalır.
+    # ctx.query (the query used in the sources event and in the reranker) stays the original question.
     assert ctx.query == "İade kaç gün?"
 
 
@@ -185,7 +185,7 @@ def test_hyde_searches_vectors_with_hypothetical_answer_and_keywords_with_questi
     assert (original.kind, original.vector, original.keyword) == ("original", False, True)
     assert (hyde.kind, hyde.vector, hyde.keyword) == ("hyde", True, False)
     assert hyde.text == "İade süresi teslimattan itibaren 14 takvim günüdür."
-    # Yalnızca varsayımsal cevap embedding'e çevrilir.
+    # Only the hypothetical answer is embedded.
     assert fakes["embed"] == [[hyde.text]]
     assert original.embedding is None and hyde.embedding is not None
     assert ctx.trace.extra["expansion"]["queries"] == [{"kind": "hyde", "text": hyde.text}]
@@ -219,7 +219,7 @@ def test_expansion_failure_falls_back_to_original_question(fakes, mode):
 
 
 def test_expansion_uses_rewritten_query_in_chat(fakes, monkeypatch):
-    # Takip sorusu önce bağımsız sorguya çevrilir, genişletme onun üzerinden yapılır.
+    # The follow-up question is first turned into a standalone query; expansion is done on that.
     replies = iter(["iade süresi kaç gün", "varyant bir\nvaryant iki"])
 
     async def chat(messages, temperature=0.0, model=None, **_kwargs):
@@ -233,17 +233,17 @@ def test_expansion_uses_rewritten_query_in_chat(fakes, monkeypatch):
     assert ctx.trace.rewritten_query == "iade süresi kaç gün"
 
 
-# ---------------------------------------------------------------- reranker: saf kısım
+# ---------------------------------------------------------------- reranker: pure part
 
 
 def test_apply_scores_sorts_adds_fields_and_cuts():
     hits = make_hits(4)
     out = reranker.apply_scores(hits, [0.1, 0.9, 0.5, 0.9], top_k=3)
-    # Eşit puanda aramanın sırası korunur (2, 4'ten önce).
+    # On equal scores the search order is kept (2 before 4).
     assert [h["id"] for h in out] == [2, 4, 3]
     assert [h["rerank_rank"] for h in out] == [1, 2, 3]
     assert [h["rerank_score"] for h in out] == [0.9, 0.9, 0.5]
-    # Aramanın kendi alanları korunur, girdi değişmez.
+    # The search's own fields are kept; the input is unchanged.
     assert out[0]["vector_rank"] == 2 and out[0]["score"] == hits[1]["score"]
     assert "rerank_score" not in hits[0]
 
@@ -261,7 +261,7 @@ def test_score_batches_and_restores_input_order(monkeypatch):
         body = json.loads(request.content)
         batches.append(len(body["texts"]))
         assert body["query"] == "soru" and body["truncate"] is True
-        # Servis puana göre sıralı döner; indeks istekteki sıradır.
+        # The service returns results sorted by score; the index is the position in the request.
         items = [{"index": i, "score": float(text.split()[-1]) / 100} for i, text in enumerate(body["texts"])]
         return httpx.Response(200, json=sorted(items, key=lambda item: -item["score"]))
 
@@ -286,7 +286,7 @@ def test_score_errors(monkeypatch):
     _reranker_client(refuse, monkeypatch)
     with pytest.raises(reranker.RerankerError, match="ulaşılamıyor"):
         asyncio.run(reranker.score("soru", ["a"]))
-    # Servis kapalıyken hemen ardından gelen istek bağlantı denemeden atlanır.
+    # While the service is down, a request right after is skipped without trying to connect.
     with pytest.raises(reranker.RerankerError, match="yakın zamanda"):
         asyncio.run(reranker.score("soru", ["a"]))
     assert len(attempts) == 1
@@ -306,7 +306,7 @@ def test_status_when_down_does_not_raise(monkeypatch):
     assert status["available"] is True and status["model"] == "BAAI/bge-reranker-v2-m3"
 
 
-# ---------------------------------------------------------------- reranker: aşama
+# ---------------------------------------------------------------- reranker: stage
 
 
 def test_rerank_off_returns_top_k_with_empty_rerank_fields(fakes):
@@ -323,13 +323,13 @@ def test_rerank_on_fetches_more_candidates_then_cuts_to_top_k(fakes):
     assert fakes["search"][0]["top_k"] == 8
     assert fakes["rerank"][0]["query"] == "soru"
     assert fakes["rerank"][0]["texts"] == [f"parça {i}" for i in range(1, 9)]
-    # Sahte puanlar sırayla artıyor: en son aday en üste çıkar.
+    # Fake scores increase in order: the last candidate rises to the top.
     assert [h["id"] for h in ctx.hits] == [8, 7, 6]
     assert [h["rerank_rank"] for h in ctx.hits] == [1, 2, 3]
     assert ctx.hits[0]["rerank_score"] == 0.7
     assert ctx.trace.extra["rerank"] == {"applied": True, "candidates": 8, "changed": 3}
     assert "rerank_ms" in ctx.trace.timings
-    # İze sıra ve puan da yazılır.
+    # The rank and score are written to the trace too.
     assert ctx.trace.hits[0]["rerank_score"] == 0.7 and ctx.trace.hits[0]["rerank_rank"] == 1
     assert ctx.trace.hits[0]["vector_rank"] == 8
 
@@ -362,7 +362,7 @@ def test_rerank_default_comes_from_settings(fakes, monkeypatch):
     monkeypatch.setattr(pipeline, "settings", Settings(rerank=True))
     ctx = run("soru")
     assert ctx.options.rerank is True and len(fakes["rerank"]) == 1
-    # İstekte açıkça kapatılabilir.
+    # It can be turned off explicitly in the request.
     assert run("soru", rerank=False).options.rerank is False
 
 

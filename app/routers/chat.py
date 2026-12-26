@@ -1,12 +1,12 @@
-"""Soru-cevap: sohbeti ve mesajları yönetir, cevabı RAG hattından NDJSON olarak akıtır.
+"""Question answering: manages the conversation and messages, streams the answer from the RAG pipeline as NDJSON.
 
-Olaylar (sırayla): `meta{conversation_id}`, `sources{sources[], query}`, `token{text}`..., hata olursa
-`error{message, code}`, en sonda `done{trace_id, ...}`. İsteğe bağlı olaylar: `queue` (üretim sırası
-bekleniyorsa, ilk `token`'dan önce), `followups` ve `title` (`done`'dan önce). Tam liste: docs/api/chat.md.
+Events (in order): `meta{conversation_id}`, `sources{sources[], query}`, `token{text}`..., on error
+`error{message, code}`, and last `done{trace_id, ...}`. Optional events: `queue` (when waiting for a
+generation slot, before the first `token`), `followups` and `title` (before `done`). Full list: docs/api/chat.md.
 
-Aynı akışı üç uç nokta üretir: yeni soru (`POST /api/chat`), son cevabı yeniden üretme
-(`POST /api/conversations/{id}/regenerate`) ve kullanıcı mesajını düzenleyip oradan devam etme
-(`POST /api/conversations/{id}/messages/{message_id}/edit`). Ortak gövde `_chat_service.py` içindedir.
+Three endpoints produce the same stream: a new question (`POST /api/chat`), regenerating the last answer
+(`POST /api/conversations/{id}/regenerate`) and editing a user message and continuing from there
+(`POST /api/conversations/{id}/messages/{message_id}/edit`). The shared body is in `_chat_service.py`.
 """
 
 import logging
@@ -22,14 +22,14 @@ from ..rag.generation import GenerationOptions
 from . import _chat_service as service
 from . import _settings_store as store
 
-# Geriye dönük uyumluluk: bu adlar eskiden bu modülde tanımlıydı.
+# Backward compatibility: these names used to be defined in this module.
 from ._chat_service import TITLE_CHARS, encode_event, make_title  # noqa: F401
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["sohbet"])
 
-# Modele ve sorgu yeniden yazmaya verilen önceki mesaj sayısının varsayılanı
-# (çalışma zamanında `generation.history_messages` ayarıyla değişir).
+# Default number of previous messages given to the model and to query rewriting
+# (changed at runtime by the `generation.history_messages` setting).
 HISTORY_MESSAGES = GenerationOptions.model_fields["history_messages"].default
 
 NDJSON = "application/x-ndjson"
@@ -38,10 +38,10 @@ NDJSON = "application/x-ndjson"
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     conversation_id: UUID | None = None
-    # İsteğe bağlı arama seçenekleri; verilmeyen alanlar sohbetin kalıcı seçeneklerine, o da yoksa
-    # çalışma zamanı ayarlarına (`/api/settings`) düşer.
+    # Optional retrieval options; fields not given fall back to the conversation's saved options, and failing
+    # that to the runtime settings (`/api/settings`).
     options: pipeline.RagOptions | None = None
-    # İsteğe bağlı cevap üretimi seçenekleri (şablon, denetimler, takip soruları...); aynı katman sırası.
+    # Optional answer generation options (template, checks, follow-up questions...); same layer order.
     generation: GenerationOptions | None = None
 
 
@@ -99,10 +99,10 @@ async def chat(body: ChatRequest):
 
 @router.post("/conversations/{conversation_id}/regenerate")
 async def regenerate(conversation_id: UUID, body: RegenerateRequest | None = None):
-    """Son cevabı yeniden üretir (isteğe bağlı farklı seçeneklerle). Eski cevap sürüm olarak saklanır
-    (`GET /api/conversations/{id}/messages/{message_id}/versions`); mesajın kimliği değişmez.
+    """Regenerates the last answer (optionally with different options). The old answer is kept as a version
+    (`GET /api/conversations/{id}/messages/{message_id}/versions`); the message id does not change.
 
-    Son mesaj kullanıcınınsa (önceki üretim hata verdiyse) yalnızca eksik cevap üretilir.
+    If the last message is the user's (the previous generation failed), only the missing answer is generated.
     """
     body = body or RegenerateRequest()
     conversation = await service.load_conversation(conversation_id)
@@ -144,8 +144,8 @@ async def regenerate(conversation_id: UUID, body: RegenerateRequest | None = Non
 
 @router.post("/conversations/{conversation_id}/messages/{message_id}/edit")
 async def edit_message(conversation_id: UUID, message_id: int, body: EditRequest):
-    """Bir kullanıcı mesajını değiştirir ve sohbeti oradan sürdürür: sonraki tüm mesajlar silinir,
-    yeni metne cevap üretilir. Özgün metin mesajın `meta.original_content` alanında kalır."""
+    """Changes a user message and continues the conversation from there: all later messages are deleted
+    and an answer is generated for the new text. The original text stays in the message's `meta.original_content`."""
     message = body.message.strip()
     if not message:
         raise HTTPException(400, "Mesaj boş olamaz")
@@ -173,13 +173,13 @@ async def edit_message(conversation_id: UUID, message_id: int, body: EditRequest
             "UPDATE messages SET content = %s, meta = %s::jsonb WHERE id = %s",
             (message, service.to_jsonb(meta), message_id),
         )
-        # Özet silinen mesajları kapsıyorsa geçersizdir.
+        # The summary is invalid if it covers the deleted messages.
         await conn.execute(
             "UPDATE conversations SET summary = NULL, summary_upto = NULL "
             "WHERE id = %s AND summary_upto >= %s",
             (conversation_id, message_id),
         )
-        # Başlık ilk mesajdan kendiliğinden türetilmişse yeni metne uyarlanır (elle verilen başlık kalır).
+        # If the title was derived automatically from the first message it follows the new text (a manual title stays).
         if first["id"] == message_id and conversation["title"] == make_title(target["content"]):
             await conn.execute(
                 "UPDATE conversations SET title = %s WHERE id = %s", (make_title(message), conversation_id)

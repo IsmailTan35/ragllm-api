@@ -1,4 +1,4 @@
-"""Belge kayıtları için ortak sorgular (documents, chunks ve collections router'ları kullanır)."""
+"""Shared queries for document records (used by the documents, chunks and collections routers)."""
 
 import hashlib
 import re
@@ -11,8 +11,8 @@ from psycopg.types.json import Jsonb
 
 from .. import db
 
-# Dalga 0 alanları (id ... created_at) aynı ad ve anlamla durur; sonrakiler dalga 1 ile eklendi.
-# Eski kodla (aşama bilgisi yazmayan) eklenmiş satırlarda stage/progress durumdan türetilir.
+# The wave 0 fields (id ... created_at) keep the same name and meaning; the later ones were added in wave 1.
+# For rows inserted by the old code (which wrote no stage info), stage/progress are derived from the status.
 DOCUMENT_COLUMNS = r"""
     d.id, d.filename, d.size_bytes, d.status, d.error, d.page_count, d.chunk_count, d.used_ocr, d.created_at,
     CASE WHEN d.stage IS NOT NULL THEN d.stage
@@ -55,7 +55,7 @@ def sha256_file(path: Path) -> str:
 
 
 def clean_filename(name: str, fallback: str = "belge") -> str:
-    """Görünen belge adı: yol ayırıcıları ve denetim karakterleri atılır, boşluklar sadeleşir."""
+    """Displayed document name: path separators and control characters are dropped, whitespace is collapsed."""
     name = unicodedata.normalize("NFC", name or "")
     name = re.sub(r"[\\/\s]+", " ", name)
     name = "".join(ch for ch in name if unicodedata.category(ch)[0] != "C").strip(" .")
@@ -63,14 +63,14 @@ def clean_filename(name: str, fallback: str = "belge") -> str:
 
 
 def clean_tags(tags: list[str] | None) -> list[str]:
-    """Etiketler: boşluklar kırpılır, boşlar ve tekrarlar (büyük/küçük harf ayırmadan) atılır; sıra korunur."""
+    """Tags: whitespace is trimmed, empties and duplicates (case-insensitive) are dropped; order is kept."""
     seen: set[str] = set()
     out: list[str] = []
     for raw in tags or []:
         for tag in str(raw).split(","):
             tag = re.sub(r"\s+", " ", tag).strip()
-            # Türkçe i/ı ayrımı tekrar tespitinde yok sayılır: "İK", "IK" ve "ik" aynı etikettir
-            # (yalnız casefold "İ"yi "i" + birleşen noktaya çevirir ve eşleşmez).
+            # The Turkish i/ı distinction is ignored when detecting duplicates: "İK", "IK" and "ik" are the same
+            # tag (casefold alone turns "İ" into "i" + a combining dot and does not match).
             key = tag.replace("İ", "i").replace("ı", "i").casefold()
             if not tag or key in seen:
                 continue
@@ -88,7 +88,7 @@ async def get_document(document_id: UUID) -> dict | None:
 
 
 async def get_stored(document_id: UUID) -> dict | None:
-    """İşleme için gereken iç alanlar (saklanan dosya yolu dahil; API cevabına konmaz)."""
+    """Internal fields needed for processing (including the stored file path; not put in the API response)."""
     return await db.fetch_one(
         "SELECT id, filename, stored_path, status, chunking, chunk_count FROM documents WHERE id = %s",
         (document_id,),
@@ -96,7 +96,7 @@ async def get_stored(document_id: UUID) -> dict | None:
 
 
 async def find_duplicate(content_hash: str) -> dict | None:
-    """Aynı içerikli, işlenmiş ya da işlenmekte olan en eski belge. Başarısız belgeler kopya sayılmaz."""
+    """The oldest document with the same content that is processed or processing. Failed ones are not duplicates."""
     return await db.fetch_one(
         f"SELECT {DOCUMENT_COLUMNS} {DOCUMENT_FROM} "
         "WHERE d.content_hash = %s AND d.status IN ('processing', 'ready') ORDER BY d.created_at LIMIT 1",
@@ -153,11 +153,11 @@ async def list_documents(
     limit: int | None = None,
     offset: int = 0,
 ) -> tuple[list[dict], int]:
-    """(belgeler, süzgeçlere uyan toplam sayı). Süzgeç verilmezse tüm belgeler, yeniden eskiye."""
+    """(documents, total count matching the filters). With no filter, all documents, newest first."""
     where: list[str] = []
     params: dict[str, Any] = {}
     if tags:
-        # Verilen etiketlerin hepsini taşıyan belgeler (büyük/küçük harf ayırmadan).
+        # Documents that carry all of the given tags (case-insensitive).
         where.append(
             "(SELECT array_agg(lower(t)) FROM unnest(d.tags) AS t) @> %(tags)s::text[]"
         )
@@ -197,10 +197,10 @@ async def list_documents(
 
 
 async def begin_processing(document_id: UUID, *, allowed: tuple[str, ...]) -> bool:
-    """Belgeyi yeniden işleme kuyruğuna alır. Durumu `allowed` içinde değilse (ör. zaten işleniyorsa) False.
+    """Puts the document back in the processing queue. False if its status is not in `allowed` (e.g. already running).
 
-    Parçalama ayarları burada değil, işleme başarıyla bitince yazılır: yarıda kalan bir yeniden indeksleme
-    belgenin kaydını, hâlâ duran eski parçalarıyla tutarsız bırakmaz.
+    The chunking settings are written not here but when processing finishes successfully: an interrupted
+    reindex does not leave the document record inconsistent with its old chunks, which are still there.
     """
     updated = await db.execute(
         "UPDATE documents SET status = 'processing', stage = 'queued', progress = 0, stage_detail = NULL, "

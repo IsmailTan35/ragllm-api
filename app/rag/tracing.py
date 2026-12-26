@@ -1,13 +1,13 @@
-"""İzleme (trace): bir sohbet isteğinin aşama süreleri, bulunan parçalar ve sonucu.
+"""Tracing: the stage durations, retrieved chunks and outcome of a chat request.
 
-Kullanım (aşama yazarken):
+Usage (when writing a stage):
 
-    with ctx.trace.span("rerank"):          # timings["rerank_ms"] yazılır
+    with ctx.trace.span("rerank"):          # writes timings["rerank_ms"]
         ...
-    ctx.trace.extra["rerank"] = {...}       # serbest biçimli ek veri (JSON'a çevrilebilir olmalı)
+    ctx.trace.extra["rerank"] = {...}       # free-form extra data (must be JSON-serializable)
 
-`timings` ve `extra` JSONB sütunlarıdır; yeni anahtar eklemek için migration gerekmez. Sorgulanması
-ya da listelenmesi gereken gerçek bir sütun gerekiyorsa yeni migration + `save`/`_COLUMNS` güncellenir.
+`timings` and `extra` are JSONB columns; adding a new key needs no migration. If a real column that must
+be queried or listed is needed, add a new migration and update `save`/`_COLUMNS`.
 """
 
 import json
@@ -20,7 +20,7 @@ from uuid import UUID, uuid4
 
 from .. import db
 
-# Bir izdeki parça kaydına alınan alanlar (parça metni alınmaz; chunk_id ile bulunur).
+# Fields stored in a trace's chunk record (the chunk text is not stored; it is found by chunk_id).
 HIT_FIELDS = (
     "document_id",
     "filename",
@@ -42,9 +42,9 @@ def to_json(value: Any) -> str:
 
 
 def summarize_hits(hits: list[dict]) -> list[dict]:
-    """Arama sonuçlarını ize yazılacak biçime indirger; `n`, modele verilen kaynak numarasıdır.
+    """Reduces the search results to the form written to the trace; `n` is the source number given to the model.
 
-    HIT_FIELDS dışında kalan sayısal ek alanlar (ör. sonradan eklenecek `rerank_score`) da korunur.
+    Extra numeric fields outside HIT_FIELDS (e.g. a `rerank_score` added later) are kept as well.
     """
     out = []
     for n, hit in enumerate(hits, start=1):
@@ -75,7 +75,7 @@ class Trace:
 
     @contextmanager
     def span(self, name: str) -> Iterator[None]:
-        """Bloğun süresini `timings["<name>_ms"]` olarak yazar (hata olsa da; tekrar çağrılırsa toplanır)."""
+        """Writes the block's duration as `timings["<name>_ms"]` (even on error; repeated calls add up)."""
         start = time.perf_counter()
         try:
             yield
@@ -84,7 +84,7 @@ class Trace:
             self.timings[key] = round(self.timings.get(key, 0.0) + _ms(time.perf_counter() - start), 1)
 
     def mark(self, name: str, since: float) -> None:
-        """`since` (perf_counter) anından şimdiye geçen süreyi `timings["<name>_ms"]` olarak yazar."""
+        """Writes the time elapsed from `since` (perf_counter) until now as `timings["<name>_ms"]`."""
         self.timings[f"{name}_ms"] = _ms(time.perf_counter() - since)
 
     def finish(self) -> None:
@@ -130,7 +130,7 @@ _COLUMNS = (
 
 
 async def list_traces(limit: int, offset: int, conversation_id: UUID | None = None) -> tuple[list[dict], int]:
-    """Yeniden eskiye bir sayfa iz (parça listesi olmadan) ve toplam sayı."""
+    """One page of traces, newest first (without the chunk list), and the total count."""
     where, params = "", []
     if conversation_id is not None:
         where, params = " WHERE conversation_id = %s", [conversation_id]

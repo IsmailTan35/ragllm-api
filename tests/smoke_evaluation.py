@@ -1,13 +1,13 @@
-"""Değerlendirme API'sinin uçtan uca kontrolü (çalışan bir API'ye karşı; LLM ve veritabanı gerekir).
+"""End-to-end check of the evaluation API (against a running API; needs the LLM and the database).
 
     docker exec -e API_URL=http://localhost:8000 ragllm-dev-eval python tests/smoke_evaluation.py
 
-`API_URL` hedef API'dir (varsayılan http://localhost:8000). `eval/docs` belgeleri yüklü olmalıdır.
-5 soruluk geçici bir veri kümesi içe aktarır; çalıştırma, ilerleme, iptal, karşılaştırma, deney matrisi ve
-dışa aktarmayı sınar; oluşturduğu her şeyi (veri kümesi, çalıştırmalar, deney) sonunda siler.
+`API_URL` is the target API (default http://localhost:8000). The `eval/docs` documents must be loaded.
+Imports a temporary 5-question dataset; exercises run, progress, cancel, compare, experiment matrix and
+export; deletes everything it created (dataset, runs, experiment) at the end.
 """
 
-# ruff: noqa: E501 - tek dosyalık betik; uzun kontrol satırları bilerek bölünmedi (tests/smoke.py gibi)
+# ruff: noqa: E501 - single-file script; long check lines intentionally not wrapped (like tests/smoke.py)
 
 import json
 import os
@@ -50,7 +50,7 @@ def section(title: str) -> None:
 
 
 def wait_run(client: httpx.Client, run_id: str, timeout: float = 600) -> tuple[dict, list[int]]:
-    """Çalıştırma bitene kadar yoklar; (son durum, görülen ilerleme değerleri) döndürür."""
+    """Polls until the run finishes; returns (final status, progress values seen)."""
     seen: list[int] = []
     start = time.monotonic()
     while True:

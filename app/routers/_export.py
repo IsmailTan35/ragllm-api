@@ -1,6 +1,6 @@
-"""Sohbet dışa aktarma biçimleri (saf fonksiyonlar; veritabanı erişimi yok).
+"""Conversation export formats (pure functions; no database access).
 
-Girdi: sohbet satırı ve mesaj satırları (`conversations.py` içindeki sorguların döndürdüğü sözlükler).
+Input: the conversation row and the message rows (the dicts returned by the queries in `conversations.py`).
 """
 
 from datetime import datetime
@@ -40,7 +40,7 @@ def source_line(source: dict) -> str:
 
 
 def to_json(conversation: dict, messages: list[dict], exported_at: datetime) -> dict[str, Any]:
-    """Makinece okunur dışa aktarma: sohbet alanları ve kaynaklarıyla tüm mesajlar."""
+    """Machine-readable export: the conversation fields and all messages with their sources."""
     return {
         "format": EXPORT_FORMAT,
         "version": EXPORT_VERSION,
@@ -65,7 +65,7 @@ def to_json(conversation: dict, messages: list[dict], exported_at: datetime) -> 
 
 
 def to_markdown(conversation: dict, messages: list[dict], exported_at: datetime) -> str:
-    """Okunur dışa aktarma: her mesaj bir başlık; asistan mesajlarının altında kaynaklar ve uyarılar."""
+    """Readable export: each message is a heading; sources and warnings go under assistant messages."""
     lines = [
         f"# {conversation['title']}",
         "",
@@ -101,7 +101,7 @@ def to_markdown(conversation: dict, messages: list[dict], exported_at: datetime)
 
 
 def filename(title: str, extension: str) -> str:
-    """İndirme adı: yalnızca ASCII harf, rakam ve tire (HTTP başlığına güvenle yazılabilsin)."""
+    """Download name: ASCII letters, digits and hyphens only (so it can be written safely into an HTTP header)."""
     table = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
     slug = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in title.translate(table).lower())
     slug = "-".join(part for part in slug.split("-") if part)[:50] or "sohbet"

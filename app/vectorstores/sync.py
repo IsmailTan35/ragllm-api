@@ -1,18 +1,18 @@
-"""PostgreSQL → Qdrant eşitlemesi.
+"""PostgreSQL → Qdrant sync.
 
-Doğruluk kaynağı `chunks` tablosudur. Belge işleme kodu Qdrant'ı bilmez; eşitleme şöyle çalışır:
+The source of truth is the `chunks` table. The document processing code knows nothing about Qdrant; sync works so:
 
-1. `0010_vector_sync.sql` içindeki tetikleyiciler `chunks` her değiştiğinde `chunks_changed` kanalına
-   NOTIFY gönderir, yerinde güncellenen satırların kimliğini `vector_sync_dirty` tablosuna yazar.
-2. `run()` (API açılışında başlatılan arka plan görevi) bu kanalı dinler ve her bildirimde `reconcile()`
-   çağırır. Bildirim kaçsa bile (backend kapalıyken yapılan değişiklik) açılışta ve `POLL_SECONDS`
-   aralığıyla yeniden karşılaştırılır.
-3. `reconcile()` kimlik karşılaştırır: PostgreSQL'de olup Qdrant'ta olmayan parçalar (ve "kirli"
-   işaretlenenler) yazılır, Qdrant'ta olup PostgreSQL'de olmayanlar silinir. Embedding yeniden
-   hesaplanmaz; PostgreSQL'deki vektör kopyalanır.
+1. The triggers in `0010_vector_sync.sql` send a NOTIFY on the `chunks_changed` channel whenever `chunks`
+   changes, and write the ids of rows updated in place to the `vector_sync_dirty` table.
+2. `run()` (a background task started at API startup) listens on this channel and calls `reconcile()` on every
+   notification. Even if a notification is missed (a change made while the backend is down), it compares
+   again at startup and every `POLL_SECONDS`.
+3. `reconcile()` compares ids: chunks that are in PostgreSQL but not in Qdrant (and those marked "dirty")
+   are written, those in Qdrant but not in PostgreSQL are deleted. The embedding is not recomputed;
+   the vector in PostgreSQL is copied.
 
-Aynı veritabanına bağlı birden çok backend örneği olabilir; aynı anda yalnızca biri eşitlesin diye
-PostgreSQL advisory lock kullanılır. Qdrant kapalıysa görev sessizce bekler, API etkilenmez.
+There can be several backend instances on the same database; a PostgreSQL advisory lock is used so that
+only one syncs at a time. If Qdrant is down the task waits quietly and the API is not affected.
 """
 
 import asyncio
@@ -36,7 +36,7 @@ CHANNEL = "chunks_changed"
 ADVISORY_LOCK_KEY = 7310010
 POLL_SECONDS = 60
 RETRY_SECONDS = 15
-# Bir belge yüklenirken art arda gelen bildirimleri tek eşitlemede toplamak için kısa bekleme.
+# Short wait to collect the back-to-back notifications of a document upload into a single sync.
 DEBOUNCE_SECONDS = 0.3
 READ_BATCH = 200
 
@@ -67,14 +67,14 @@ _lock = asyncio.Lock()
 
 
 def plan(pg_ids: set[int], store_ids: set[int], dirty_ids: set[int]) -> tuple[list[int], list[int]]:
-    """Kimlik karşılaştırması: (yazılacaklar, silinecekler), ikisi de sıralı."""
+    """Id comparison: (to upsert, to delete), both sorted."""
     upsert = (pg_ids - store_ids) | (dirty_ids & pg_ids)
     delete = store_ids - pg_ids
     return sorted(upsert), sorted(delete)
 
 
 def row_to_point(row: dict) -> dict:
-    """`_ROWS_SQL` satırını Qdrant noktasına çevirir."""
+    """Converts a `_ROWS_SQL` row into a Qdrant point."""
     from .qdrant import build_point
 
     terms = [(lexeme, tf) for lexeme, tf in (row["terms"] or [])]
@@ -83,10 +83,10 @@ def row_to_point(row: dict) -> dict:
 
 
 async def reconcile(store: QdrantStore | None = None, *, rebuild: bool = False) -> dict:
-    """Qdrant'ı PostgreSQL ile eşitler; `rebuild` ise koleksiyonu silip baştan kurar.
+    """Syncs Qdrant with PostgreSQL; with `rebuild` it drops the collection and builds it from scratch.
 
-    Başka bir örnek o anda eşitliyorsa `{"skipped": True}` döner. Qdrant'a ulaşılamazsa
-    `VectorStoreError` fırlatır (durum `state` içine de yazılır).
+    Returns `{"skipped": True}` if another instance is syncing right now. If Qdrant cannot be reached
+    it raises `VectorStoreError` (the status is also written into `state`).
     """
     store = store or QdrantStore()
     async with _lock:
@@ -154,7 +154,7 @@ async def _reconcile_locked(conn, store: QdrantStore, rebuild: bool) -> dict:
 
 
 async def pending() -> dict:
-    """Eşitlenmeyi bekleyen değişiklik sayısı (PostgreSQL ile Qdrant kimlik farkı)."""
+    """Number of changes waiting to be synced (the id difference between PostgreSQL and Qdrant)."""
     store = QdrantStore()
     pg_ids = {row["id"] for row in await db.fetch_all("SELECT id FROM chunks")}
     dirty = {row["chunk_id"] for row in await db.fetch_all("SELECT chunk_id FROM vector_sync_dirty")}
@@ -172,15 +172,15 @@ async def _safe_reconcile() -> bool:
         await reconcile()
         return True
     except VectorStoreError as exc:
-        # Qdrant isteğe bağlıdır; kapalıyken her denemede log basma.
+        # Qdrant is optional; do not log on every attempt while it is down.
         log.debug("Qdrant eşitlenemedi: %s", exc)
-    except Exception:  # noqa: BLE001 - arka plan görevi hiçbir hatada ölmemeli
+    except Exception:  # noqa: BLE001 - the background task must not die on any error
         log.exception("Qdrant eşitlemesi hata verdi")
     return False
 
 
 async def run() -> None:
-    """Arka plan görevi: açılışta eşitler, sonra `chunks_changed` bildirimlerini dinler."""
+    """Background task: syncs at startup, then listens for `chunks_changed` notifications."""
     announced = False
     while True:
         try:
@@ -195,7 +195,7 @@ async def run() -> None:
                 await conn.execute(f"LISTEN {CHANNEL}")
                 state.listening = True
                 while True:
-                    # Bildirim gelirse hemen, gelmezse ok durumunda POLL, hata durumunda RETRY aralığıyla dene.
+                    # Try right away on a notification; otherwise at the POLL interval when ok, RETRY on error.
                     timeout = POLL_SECONDS if ok else RETRY_SECONDS
                     got = [n async for n in conn.notifies(timeout=timeout, stop_after=1)]
                     if got:
@@ -205,7 +205,7 @@ async def run() -> None:
                     ok = await _safe_reconcile()
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - veritabanı bağlantısı koptuysa yeniden bağlan
+        except Exception:  # noqa: BLE001 - reconnect if the database connection dropped
             log.warning("Eşitleme dinleyicisi koptu, yeniden bağlanılacak", exc_info=True)
         finally:
             state.listening = False

@@ -1,9 +1,9 @@
-"""Ollama istemcisi: embedding, sohbet (tek parça ve akış), model durumu ve model yönetimi.
+"""Ollama client: embedding, chat (single response and streaming), model status and model management.
 
-Hatalar `OllamaError` ve alt sınıflarıdır; her birinin `code` alanı akıştaki `error` olayına taşınır:
-- `OllamaUnavailable` (`ollama_unreachable`): servise bağlanılamadı ya da bağlantı koptu.
-- `ModelNotFound` (`model_not_found`): istenen model Ollama'da indirilmemiş.
-- `OllamaTimeout` (`timeout`): Ollama süresinde cevap vermedi.
+Errors are `OllamaError` and its subclasses; each one's `code` field is carried into the stream's `error` event:
+- `OllamaUnavailable` (`ollama_unreachable`): could not connect to the service, or the connection dropped.
+- `ModelNotFound` (`model_not_found`): the requested model has not been pulled in Ollama.
+- `OllamaTimeout` (`timeout`): Ollama did not answer in time.
 """
 
 import asyncio
@@ -40,14 +40,14 @@ client = httpx.AsyncClient(
 
 EMBED_BATCH = 16
 
-# Ekran kartının belleği (GB); model listesindeki "karta sığar mı" tahmini için. Yalnızca bilgi amaçlıdır.
+# GPU memory (GB); for the "does it fit on the card" estimate in the model list. Informational only.
 GPU_VRAM_GB = float(os.environ.get("GPU_VRAM_GB", "12"))
-# İndirilmiş ama bellekte olmayan model için kaba VRAM tahmini: dosya boyutu + bağlam ve ara bellek payı.
+# Rough VRAM estimate for a model that is pulled but not loaded: file size + an allowance for context and cache.
 VRAM_OVERHEAD = 1.2
 
 
 def error_code(exc: BaseException) -> str:
-    """Akıştaki `error` olayının `code` alanı."""
+    """The `code` field of the stream's `error` event."""
     if isinstance(exc, OllamaError):
         return exc.code
     if isinstance(exc, TimeoutError):
@@ -159,7 +159,7 @@ async def chat_stream(
     extra_options: dict | None = None,
     usage: dict | None = None,
 ) -> AsyncIterator[str]:
-    """Cevabı parça parça üretir. `usage` verilirse Ollama'nın son satırındaki sayaçlar içine yazılır
+    """Yields the answer piece by piece. If `usage` is given, the counters from Ollama's last line are written into it
     (`prompt_tokens`, `completion_tokens`, `done_reason`)."""
     payload = _chat_payload(
         messages, True, temperature, model, num_ctx=num_ctx, num_predict=num_predict, extra_options=extra_options
@@ -196,7 +196,7 @@ def same_model(a: str | None, b: str | None) -> bool:
 
 
 async def model_status() -> dict:
-    """Gerekli modeller indirilmiş mi? Arayüzdeki uyarı bandı bunu kullanır."""
+    """Are the required models pulled? The warning banner in the UI uses this."""
     try:
         r = await client.get("/api/tags", timeout=5)
         r.raise_for_status()
@@ -210,9 +210,9 @@ async def model_status() -> dict:
     }
 
 
-# ---------------------------------------------------------------- model yönetimi
+# ---------------------------------------------------------------- model management
 
-# /api/show cevapları; anahtar (ad, digest) olduğu için model yeniden indirilince kendiliğinden yenilenir.
+# /api/show responses; the key is (name, digest), so it refreshes by itself when the model is pulled again.
 _show_cache: dict[tuple[str, str], dict] = {}
 
 
@@ -235,7 +235,7 @@ async def show_model(name: str, digest: str = "") -> dict:
 
 
 def describe_model(tag: dict, show: dict | None, running: dict | None) -> dict:
-    """Ollama'nın /api/tags, /api/show ve /api/ps kayıtlarından arayüze giden model özeti (saf fonksiyon)."""
+    """Model summary sent to the UI, built from Ollama's /api/tags, /api/show and /api/ps records (pure function)."""
     details = tag.get("details") or {}
     info = (show or {}).get("model_info") or {}
     capabilities = list((show or {}).get("capabilities") or [])
@@ -245,7 +245,7 @@ def describe_model(tag: dict, show: dict | None, running: dict | None) -> dict:
     if capabilities:
         is_embedding = "embedding" in capabilities and "completion" not in capabilities
     else:
-        # Eski Ollama sürümleri yetenek listesi vermez: aileden tahmin et.
+        # Old Ollama versions give no capability list: guess from the family.
         is_embedding = "bert" in (family or "").lower() or "embed" in tag["name"].lower()
     size = tag.get("size") or 0
     loaded = running is not None
@@ -263,7 +263,7 @@ def describe_model(tag: dict, show: dict | None, running: dict | None) -> dict:
         "modified_at": tag.get("modified_at"),
         "digest": (tag.get("digest") or "")[:12],
         "loaded": loaded,
-        # Bellekteyse Ollama'nın bildirdiği gerçek değer, değilse dosya boyutundan kaba tahmin.
+        # If loaded, the real value reported by Ollama; otherwise a rough estimate from the file size.
         "vram_bytes": vram,
         "vram_estimated": not loaded,
         "loaded_context_length": (running or {}).get("context_length"),
@@ -273,7 +273,7 @@ def describe_model(tag: dict, show: dict | None, running: dict | None) -> dict:
 
 
 async def list_models() -> list[dict]:
-    """İndirilmiş modeller; ada göre sıralı."""
+    """Pulled models; sorted by name."""
     tags = (await _get("/api/tags")).get("models", [])
     running = {m["name"]: m for m in (await _get("/api/ps")).get("models", [])}
 
@@ -292,7 +292,7 @@ async def find_model(name: str) -> dict | None:
 
 
 async def pull_stream(name: str) -> AsyncIterator[dict]:
-    """Modeli indirir; Ollama'nın ilerleme satırlarını `{status, digest, total, completed}` olarak üretir."""
+    """Pulls the model; yields Ollama's progress lines as `{status, digest, total, completed}`."""
     try:
         async with client.stream(
             "POST", "/api/pull", json={"model": name, "stream": True}, timeout=httpx.Timeout(None, connect=10)
@@ -324,19 +324,19 @@ async def delete_model(name: str) -> None:
         del _show_cache[key]
 
 
-# ---------------------------------------------------------------- eşzamanlı üretim sınırı
+# ---------------------------------------------------------------- concurrent generation limit
 
 
 class GenerationLimiter:
-    """Aynı anda çalışan cevap üretimi sayısını sınırlar; fazlası geliş sırasıyla bekler.
+    """Limits the number of answer generations running at once; the rest wait in arrival order.
 
-    Sınır her girişte verilir (çalışma zamanı ayarından okunur), bu yüzden yeniden başlatmadan değişir.
+    The limit is passed on every entry (read from the runtime setting), so it changes without a restart.
 
         ticket = limiter.enter(limit)
-        if ticket.position:          # 0: hemen başlar; n: kuyrukta n. sırada
-            ...kuyruk bilgisini bildir...
+        if ticket.position:          # 0: starts right away; n: n-th in the queue
+            ...report the queue info...
         await ticket.wait()
-        try: ...üret...
+        try: ...generate...
         finally: ticket.release()
     """
 
@@ -389,7 +389,7 @@ class Ticket:
             self._held = True
         except asyncio.CancelledError:
             if self._future.done() and not self._future.cancelled():
-                # Sıra tam iptal anında gelmiş: yuvayı geri ver.
+                # Our turn came right at the moment of cancellation: give the slot back.
                 self._held = True
                 self.release()
             else:
@@ -405,7 +405,7 @@ class Ticket:
             self._released = True
             self._limiter._release()
         elif not self._held and self._future is not None and not self._future.done():
-            # Hiç beklenmeden vazgeçildi.
+            # Given up without ever waiting.
             self._future.cancel()
             try:
                 self._limiter._waiters.remove(self._future)

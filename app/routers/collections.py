@@ -1,4 +1,4 @@
-"""Koleksiyonlar: oluşturma, listeleme (belge ve parça sayılarıyla), yeniden adlandırma, silme, belge taşıma."""
+"""Collections: create, list (with document and chunk counts), rename, delete, move documents."""
 
 from typing import Literal
 from uuid import UUID
@@ -80,7 +80,7 @@ async def delete_collection(
 
 @router.post("/{collection_id}/documents")
 async def move_documents(collection_id: UUID, body: MoveDocuments):
-    """Belgeleri bu koleksiyona taşır (bir belge tek koleksiyonda olduğu için eskisinden çıkar)."""
+    """Moves documents into this collection (a document is in one collection only, so it leaves its old one)."""
     try:
         return await collections.move_documents(collection_id, body.document_ids)
     except collections.CollectionError as exc:

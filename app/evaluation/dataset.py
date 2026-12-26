@@ -1,21 +1,22 @@
-"""Değerlendirme sorularının biçimi ve JSONL ayrıştırma (saf; veritabanı ve ağ yok).
+"""Format of the evaluation questions and JSONL parsing (pure; no database or network).
 
-Bir satır (yalnızca `question` zorunludur):
+One line (only `question` is required):
 
-    {"question": "...",                      soru metni
-     "expected_file": "a.md",                beklenen belge (eski biçim; tek belge)
-     "expected_files": ["a.md", "b.md"],     cevabı birden çok belgede olan sorular
-     "expected_page": 2,                     isteğe bağlı sayfa
-     "expected_answer": "...",               kısa referans cevap
-     "type": "multi_doc",                    soru türü etiketi (kırılım için)
-     "lang": "tr",                           sorunun dili (verilmezse metinden tahmin edilir)
-     "answerable": false,                    cevabı belgelerde olmayan soru (beklenen: çekimser kalma)
-     "key_facts": [["14"], ["gri","gray"]],  cevapta geçmesi gereken sayı/kod/ifadeler; iç liste = seçenekler
-     "evidence": ["... belge alıntısı ..."],  cevabı içeren parçayı tanıtan alıntılar (parça düzeyi ölçüm)
+    {"question": "...",                      question text
+     "expected_file": "a.md",                expected document (old format; single document)
+     "expected_files": ["a.md", "b.md"],     questions whose answer is in several documents
+     "expected_page": 2,                     optional page
+     "expected_answer": "...",               short reference answer
+     "type": "multi_doc",                    question type label (for the breakdown)
+     "lang": "tr",                           language of the question (guessed from the text if not given)
+     "answerable": false,                    question whose answer is not in the documents (expected: abstain)
+     "key_facts": [["14"], ["gri","gray"]],  numbers/codes/phrases the answer must contain; inner list = alternatives
+     "evidence": ["... document quote ..."],  quotes identifying the chunk with the answer (chunk-level measurement)
      "id": "q01"}
 
-`expected_file` ile `expected_files` birlikte verilebilir; birleşimleri alınır (eski betik yalnızca
-`expected_file` okur). `key_facts` verilmezse referans cevaptaki sayı ve kodlar kendiliğinden çıkarılır.
+`expected_file` and `expected_files` can be given together; their union is used (the old script reads only
+`expected_file`). If `key_facts` is not given, the numbers and codes in the reference answer are extracted
+automatically.
 """
 
 import json
@@ -24,14 +25,14 @@ from typing import Any
 from . import checks
 
 QUESTION_TYPES = (
-    "same_words",  # belgedeki kelimelerle sorulmuş
-    "paraphrase",  # farklı kelimelerle sorulmuş
-    "code",  # ürün kodu, hata kodu, sürüm numarası
-    "cross_lingual",  # Türkçe soru–İngilizce belge ya da tersi
-    "inflected",  # çekim ekli / türemiş kelimelerle
-    "multi_part",  # tek belgeden iki ayrı bilgi
-    "multi_doc",  # cevabı iki ayrı belgede
-    "unanswerable",  # cevabı belgelerde yok
+    "same_words",  # asked with the words in the document
+    "paraphrase",  # asked with different words
+    "code",  # product code, error code, version number
+    "cross_lingual",  # Turkish question–English document or the reverse
+    "inflected",  # with inflected / derived words
+    "multi_part",  # two separate facts from one document
+    "multi_doc",  # answer in two separate documents
+    "unanswerable",  # answer not in the documents
 )
 TYPE_LABELS = {
     "same_words": "aynı kelimelerle",
@@ -63,7 +64,7 @@ _KNOWN = {
 
 
 class DatasetError(ValueError):
-    """Geçersiz veri kümesi satırı; mesaj satır numarasını içerir."""
+    """Invalid dataset line; the message includes the line number."""
 
 
 def _str_list(value: Any, field: str, where: str) -> list[str]:
@@ -90,9 +91,9 @@ def _key_facts(value: Any, where: str) -> list[list[str]] | None:
 
 
 def normalize_case(raw: Any, position: int, line: int | None = None) -> dict:
-    """Ham JSON nesnesini ortak soru sözlüğüne çevirir; hatalıysa `DatasetError` fırlatır.
+    """Converts a raw JSON object to the common question dict; raises `DatasetError` if it is invalid.
 
-    `position` sorunun kümedeki sırası, `line` (verilirse) hata mesajında gösterilecek dosya satırıdır.
+    `position` is the question's order in the set, `line` (if given) the file line shown in the error message.
     """
     where = f"satır {line or position}"
     if not isinstance(raw, dict):
@@ -122,7 +123,7 @@ def normalize_case(raw: Any, position: int, line: int | None = None) -> dict:
 
     answerable = raw.get("answerable")
     if answerable is None:
-        # Eski biçim: beklenen belge varsa ya da hiçbir beklenti yoksa cevaplanabilir say.
+        # Old format: treat as answerable if there is an expected document or no expectation at all.
         answerable = not (qtype == "unanswerable")
     if not isinstance(answerable, bool):
         raise DatasetError(f"{where}: `answerable` true/false olmalı")
@@ -155,7 +156,7 @@ def normalize_case(raw: Any, position: int, line: int | None = None) -> dict:
 
 
 def parse_jsonl(text: str) -> list[dict]:
-    """JSONL metnini soru listesine çevirir. Boş satırlar atlanır; BOM temizlenir."""
+    """Converts JSONL text to a list of questions. Empty lines are skipped; the BOM is stripped."""
     cases: list[dict] = []
     for number, line in enumerate(text.lstrip("\ufeff").splitlines(), start=1):
         if not line.strip():
@@ -171,14 +172,14 @@ def parse_jsonl(text: str) -> list[dict]:
 
 
 def parse_items(items: list[Any]) -> list[dict]:
-    """Hazır JSON nesnelerinden (API gövdesindeki `questions`) soru listesi."""
+    """List of questions from ready JSON objects (`questions` in the API body)."""
     if len(items) > MAX_QUESTIONS:
         raise DatasetError(f"En fazla {MAX_QUESTIONS} soru içe aktarılabilir")
     return [normalize_case(raw, position) for position, raw in enumerate(items, start=1)]
 
 
 def to_jsonl_record(case: dict) -> dict:
-    """Soruyu, `parse_jsonl` ile geri okunabilen (ve eski betiğin de anlayacağı) satır biçimine çevirir."""
+    """Converts the question to the line format `parse_jsonl` can read back (and the old script understands too)."""
     files = case.get("expected_files") or []
     record: dict[str, Any] = {"question": case["question"], "expected_file": files[0] if files else None}
     if len(files) != 1:

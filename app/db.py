@@ -1,7 +1,7 @@
-"""Bağlantı havuzu ve küçük sorgu yardımcıları.
+"""Connection pool and small query helpers.
 
-`init()` yalnızca havuzu açar. Şema değişiklikleri `app.migrate` içindedir ve API açılışında
-(`app.main`) uygulanır; betikler (`scripts/`) havuzu açıp doğrudan sorgu atabilir.
+`init()` only opens the pool. Schema changes live in `app.migrate` and are applied at API startup
+(`app.main`); scripts (`scripts/`) can open the pool and run queries directly.
 """
 
 from typing import Any
@@ -50,5 +50,5 @@ async def execute(sql: str, params: Any = None) -> int:
 
 
 def vector_literal(embedding: list[float]) -> str:
-    """pgvector'ün metin biçimi: '[0.1,0.2,...]'. Sorguda %s::vector ile kullanılır."""
+    """pgvector's text format: '[0.1,0.2,...]'. Used in a query as %s::vector."""
     return "[" + ",".join(f"{x:.7g}" for x in embedding) + "]"

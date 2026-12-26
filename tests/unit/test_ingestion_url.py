@@ -1,4 +1,4 @@
-"""URL'den içe aktarma: adres doğrulama ve iç ağ (SSRF) koruması. Ağ gerektirmez: DNS ve HTTP sahtedir."""
+"""URL import: address validation and internal-network (SSRF) protection. Needs no network: DNS and HTTP are fake."""
 
 import asyncio
 import ipaddress
@@ -13,7 +13,7 @@ PUBLIC = "93.184.216.34"
 
 
 def resolver(table: dict[str, list[str]]):
-    """Sahte DNS: {ana makine: [ip, ...]}. Tabloda olmayan ad çözülemez."""
+    """Fake DNS: {host: [ip, ...]}. A name not in the table cannot be resolved."""
     calls: list[str] = []
 
     async def resolve(host: str, _port: int):
@@ -34,7 +34,7 @@ def html_response(_request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"}, content=b"<p>Merhaba</p>")
 
 
-# ---------------------------------------------------------------------------- adres doğrulama
+# ---------------------------------------------------------------------------- address validation
 
 
 @pytest.mark.parametrize(
@@ -105,11 +105,11 @@ def test_valid_url_parts():
     assert validate_url("https://Example.com/a?b=1") == ("https", "example.com", 443)
     assert validate_url(" http://example.com:8080/ ") == ("http", "example.com", 8080)
     assert validate_url(f"http://{PUBLIC}/") == ("http", PUBLIC, 80)
-    # Türkçe karakterli alan adı punycode'a çevrilir.
+    # A domain name with Turkish characters is converted to punycode.
     assert validate_url("https://örnek.com/")[1] == "xn--rnek-4qa.com"
 
 
-# ---------------------------------------------------------------------------- indirme
+# ---------------------------------------------------------------------------- download
 
 
 def test_fetch_connects_to_checked_ip_and_keeps_host_header():
@@ -125,7 +125,7 @@ def test_fetch_connects_to_checked_ip_and_keeps_host_header():
     )  # fmt: skip
     assert page.url == "https://example.com/yol?x=1"
     request = seen[0]
-    # Bağlantı denetlenen IP'ye kurulur (ad yeniden çözülmez); Host ve SNI alan adını taşır.
+    # The connection is made to the checked IP (the name is not resolved again); Host and SNI carry the domain name.
     assert str(request.url) == f"https://{PUBLIC}:443/yol?x=1" or str(request.url) == f"https://{PUBLIC}/yol?x=1"
     assert request.headers["host"] == "example.com"
     assert request.extensions["sni_hostname"] == "example.com"
@@ -155,7 +155,7 @@ def test_any_private_address_among_several_rejects_the_host():
         "http://localhost/",
         "http://169.254.169.254/latest/meta-data/",
         "http://10.0.0.5/",
-        "http://ic-servis.example/",  # adı masum, çözülen adresi özel
+        "http://ic-servis.example/",  # innocent name, resolves to a private address
         "//192.168.1.1/",
         "ftp://example.com/",
     ],
@@ -261,7 +261,7 @@ def test_http_error_unresolvable_host_and_timeout():
 
 
 def test_environment_proxies_are_ignored(monkeypatch):
-    # Proxy tanımlıysa bile istek ona gitmez (denetlenen adresi proxy çözerdi).
+    # Even if a proxy is defined the request does not go to it (the proxy would resolve the checked address).
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:3128")
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
     assert fetch("http://example.com/", html_response, {"example.com": [PUBLIC]}).content == b"<p>Merhaba</p>"

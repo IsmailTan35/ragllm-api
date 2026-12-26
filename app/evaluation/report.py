@@ -1,4 +1,4 @@
-"""Markdown raporları: tek çalıştırma, karşılaştırma ve deney matrisi (saf)."""
+"""Markdown reports: single run, comparison and experiment matrix (pure)."""
 
 from typing import Any
 
@@ -52,7 +52,7 @@ def num(value: Any, digits: int = 3) -> str:
 
 
 def rate(node: Any) -> str:
-    """{rate, count, total} → `27/30 (%90)`; düz sayı → `0,950`."""
+    """{rate, count, total} → `27/30 (%90)`; plain number → `0,950`."""
     if node is None:
         return "–"
     if isinstance(node, dict):
@@ -206,11 +206,11 @@ def run_report(run: dict, results: list[dict]) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- deney matrisi
+# ---------------------------------------------------------------- experiment matrix
 
 
 def experiment_rows(runs: list[dict]) -> list[dict]:
-    """Deney tablosunun satırları (API ve Markdown ortak kullanır)."""
+    """Rows of the experiment table (shared by the API and Markdown)."""
     rows: list[dict] = []
     first_by_fingerprint: dict[str, str] = {}
     for run in runs:
@@ -228,7 +228,7 @@ def experiment_rows(runs: list[dict]) -> list[dict]:
                 note = f"{same}; {note}" if note else same
             else:
                 first_by_fingerprint[fingerprint] = run.get("name") or str(run.get("id"))
-        # Hattın bıraktığı notlar (ör. reranker servisi kapalı): seçenek istenmiş ama uygulanmamış olabilir.
+        # Notes left by the pipeline (e.g. reranker service down): the option may be requested but not applied.
         for text, count in list((metrics.get("pipeline_notes") or {}).items())[:2]:
             extra_note = f"{text} ({count} soru)"
             note = f"{note}; {extra_note}" if note else extra_note
@@ -307,7 +307,7 @@ def experiment_report(experiment: dict, runs: list[dict]) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------- karşılaştırma
+# ---------------------------------------------------------------- comparison
 
 
 def comparison_report(comparison: dict) -> str:

@@ -1,4 +1,4 @@
-"""Durum: modeller hazır mı, yüklenemeyen router var mı?"""
+"""Health: are the models ready, is there a router that failed to load?"""
 
 from fastapi import APIRouter, Request
 
@@ -16,6 +16,6 @@ async def health(request: Request):
         "embed_model": settings.embed_model,
         "llm_model": settings.llm_model,
         **models,
-        # {modül adı: hata}; boş değilse o modülün uç noktaları yüklenmemiştir (bkz. app/main.py).
+        # {module name: error}; if not empty, that module's endpoints were not loaded (see app/main.py).
         "router_errors": getattr(request.app.state, "router_errors", {}),
     }

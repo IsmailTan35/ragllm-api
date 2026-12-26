@@ -1,29 +1,31 @@
-"""Arama ve cevap kalitesini ölçer. Sorular stdin'den JSONL olarak okunur.
+"""Measures search and answer quality. Questions are read from stdin as JSONL.
 
-Girdi satırı (yalnızca `question` zorunlu; ayrıntı: eval/README.md):
+Input line (only `question` is required; details: eval/README.md):
     {"question": "İade süresi kaç gün?", "expected_file": "iade-politikasi.pdf", "expected_page": 2}
 
-Eski kullanım (yalnızca arama; LLM çağrılmaz) aynen çalışır:
+The old usage (search only; the LLM is not called) works unchanged:
     Get-Content eval\\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.eval
     ... | docker compose exec -T backend python -m scripts.eval --mode vector --top-k 3
 
-Yeni bayraklar:
-    --option ANAHTAR=DEĞER   herhangi bir RagOptions alanı (tekrarlanabilir): --option rerank=true
-    --answers                cevap da üret; doğruluk, sadakat, atıf, çekimserlik, dil ölç (LLM; yavaş)
-    --no-judge               LLM hakemini çalıştırma (yalnızca kurala dayalı kontroller)
-    --judge-model MODEL      hakem modeli (varsayılan: LLM_MODEL)
-    --limit N                yalnızca ilk N soru
-    --types a,b              yalnızca bu türlerdeki sorular
-    --scope                  aramayı girdideki beklenen belgelerle sınırla (veritabanında başka belgeler varsa)
-    --grid ANAHTAR=D1,D2     deney matrisi (tekrarlanabilir): --grid mode=hybrid,vector --grid top_k=3,6
-    --save                   sonuçları veritabanına kaydet (API'den görülür, karşılaştırılır)
-    --name AD                kaydedilen çalıştırmanın/deneyin adı
-    --dataset AD             kaydederken soruları bu adla veri kümesi olarak içe aktar (varsayılan: stdin)
-    --format text|json|markdown   çıktı biçimi (varsayılan: text)
-    --judge-check            stdin'deki elle etiketli örneklerle hakemin uyumunu ölç (eval/judge-calibration.jsonl)
+New flags:
+    --option ANAHTAR=DEĞER   any RagOptions field (repeatable): --option rerank=true
+    --answers                generate answers too; measure correctness, faithfulness, citation, abstention,
+                             language (LLM; slow)
+    --no-judge               do not run the LLM judge (rule-based checks only)
+    --judge-model MODEL      judge model (default: LLM_MODEL)
+    --limit N                only the first N questions
+    --types a,b              only questions of these types
+    --scope                  limit the search to the expected documents in the input (if the database has others)
+    --grid ANAHTAR=D1,D2     experiment matrix (repeatable): --grid mode=hybrid,vector --grid top_k=3,6
+    --save                   save the results to the database (visible and comparable through the API)
+    --name NAME              name of the saved run/experiment
+    --dataset NAME           when saving, import the questions as a dataset with this name (default: stdin)
+    --format text|json|markdown   output format (default: text)
+    --judge-check            measure the judge's agreement with the hand-labelled examples on stdin
+                             (eval/judge-calibration.jsonl)
 
-Metin çıktısının son dört satırı her zaman `Mod`, `Soru sayısı`, `İsabet@K`, `MRR` alanlarıdır.
-Betik, sohbetle aynı hattı çalıştırır (`app.rag.pipeline`); ölçüm mantığı `app/evaluation/` altındadır.
+The last four lines of the text output are always the `Mod`, `Soru sayısı`, `İsabet@K`, `MRR` fields.
+The script runs the same pipeline as chat (`app.rag.pipeline`); the measurement logic is under `app/evaluation/`.
 """
 
 import argparse
@@ -46,7 +48,7 @@ def _key_value(text: str) -> tuple[str, str]:
 
 
 def parse_value(text: str) -> Any:
-    """`true`, `12`, `0.5`, `null`, `["a"]` JSON olarak; diğer her şey düz metin olarak okunur."""
+    """`true`, `12`, `0.5`, `null`, `["a"]` are read as JSON; everything else as plain text."""
     try:
         return json.loads(text)
     except ValueError:
@@ -84,7 +86,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
-# ---------------------------------------------------------------- eski betikle uyumlu saf yardımcılar
+# ---------------------------------------------------------------- pure helpers compatible with the old script
 
 
 def matches(hit: dict, case: dict) -> bool:
@@ -92,12 +94,12 @@ def matches(hit: dict, case: dict) -> bool:
 
 
 def first_rank(hits: list[dict], case: dict) -> int | None:
-    """Beklenen belgeden (ve varsa sayfadan) gelen ilk parçanın 1 tabanlı sırası."""
+    """1-based rank of the first chunk from the expected document (and page, if any)."""
     return metrics.first_rank(hits, _legacy_case(case))
 
 
 def summarize(ranks: list[int | None]) -> tuple[int, float]:
-    """(isabet sayısı, MRR) döndürür; bulunamayan sorular None'dır ve 0 sayılır."""
+    """Returns (hit count, MRR); questions not found are None and count as 0."""
     hits = sum(1 for rank in ranks if rank)
     mrr = sum(1 / rank for rank in ranks if rank) / len(ranks) if ranks else 0.0
     return hits, mrr
@@ -111,11 +113,11 @@ def _legacy_case(case: dict) -> dict:
     return {**case, "expected_files": files}
 
 
-# ---------------------------------------------------------------- yapılandırma
+# ---------------------------------------------------------------- configuration
 
 
 def build_options(args: argparse.Namespace) -> dict:
-    """Komut satırından RagOptions sözlüğü: --mode/--top-k ve üzerine --option değerleri."""
+    """RagOptions dict from the command line: --mode/--top-k with the --option values on top."""
     options: dict[str, Any] = {"mode": args.mode}
     if args.top_k is not None:
         options["top_k"] = args.top_k
@@ -138,7 +140,7 @@ def run_config(args: argparse.Namespace) -> runner.RunConfig:
     )
 
 
-# ---------------------------------------------------------------- çıktı
+# ---------------------------------------------------------------- output
 
 
 def status_text(result: dict) -> str:
@@ -168,7 +170,7 @@ def _line(label: str, value: str) -> None:
 
 
 def print_summary(summary: dict, options: pipeline.RagOptions, results: list[dict]) -> None:
-    """Ayrıntılı özet; son dört satır eski betiğin alanlarıdır (Mod, Soru sayısı, İsabet@K, MRR)."""
+    """Detailed summary; the last four lines are the old script's fields (Mod, Soru sayısı, İsabet@K, MRR)."""
     retrieval_summary = summary.get("retrieval") or {}
     answers = summary.get("answers")
     k = options.top_k
@@ -227,7 +229,7 @@ def print_summary(summary: dict, options: pipeline.RagOptions, results: list[dic
 
 
 def _pseudo_run(name: str, options: dict, requested: dict, config: runner.RunConfig, **extra: Any) -> dict:
-    """Kaydedilmeyen çalıştırma için rapor fonksiyonlarının beklediği sözlük."""
+    """The dict the report functions expect, for a run that is not saved."""
     resolved = pipeline.RagOptions(**options) if options else None
     return {
         "id": None,
@@ -241,7 +243,7 @@ def _pseudo_run(name: str, options: dict, requested: dict, config: runner.RunCon
     }
 
 
-# ---------------------------------------------------------------- çalıştırma
+# ---------------------------------------------------------------- running
 
 
 async def run_one(
@@ -256,7 +258,7 @@ async def run_one(
     experiment_id: Any = None,
     position: int | None = None,
 ) -> tuple[dict, list[dict]]:
-    """Bir yapılandırmayı çalıştırır; `saved` (veri kümesi satırı) verilirse veritabanına kaydeder."""
+    """Runs one configuration; saves it to the database if `saved` (the dataset row) is given."""
     run_id = None
     worker = runner.worker_id("cli")
     if saved is not None:
@@ -375,7 +377,7 @@ async def main() -> None:
     try:
         saved = await ensure_dataset(args.dataset or "stdin", cases) if args.save else None
         if saved is not None:
-            # Veri kümesindeki sıra numaraları kullanılır (çalıştırma API'den de aynı görünsün).
+            # The position numbers from the dataset are used (so the run looks the same through the API).
             selected = runner.select_cases(await store.get_questions(saved["id"]), config)
 
         base = build_options(args)
@@ -415,9 +417,9 @@ async def run_matrix(
     saved: dict | None,
     verbose: bool,
 ) -> None:
-    """--grid eksenlerinin çarpımını sırayla çalıştırır ve tek tabloda özetler; geçersiz yapılandırma atlanır."""
+    """Runs the product of the --grid axes in order and summarizes it in one table; invalid configs are skipped."""
     grid = build_grid(args)
-    # --mode/--top-k/--option değerleri her yapılandırmanın tabanıdır; ızgara eksenleri üzerine yazar.
+    # The --mode/--top-k/--option values are the base of every configuration; the grid axes override them.
     fixed = {key: value for key, value in base.items() if key not in grid}
     entries = matrix.plan([{**fixed, **combo, "label": matrix.describe(combo)} for combo in matrix.expand_grid(grid)])
     name = args.name or f"matris: {', '.join(grid)}"

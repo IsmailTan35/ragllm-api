@@ -1,6 +1,6 @@
-"""Değerlendirme uç noktaları: veri kümeleri, kayıtlı çalıştırmalar, karşılaştırma, deney matrisi, dışa aktarma.
+"""Evaluation endpoints: datasets, saved runs, comparison, experiment matrix, export.
 
-Ayrıntılı belge: docs/api/evaluation.md. Çalıştırmalar arka planda, sırayla yürür (`app.evaluation.runner`).
+Detailed docs: docs/api/evaluation.md. Runs execute in the background, one at a time (`app.evaluation.runner`).
 """
 
 import json
@@ -29,7 +29,7 @@ async def shutdown() -> None:
     await judge.aclose()
 
 
-# ---------------------------------------------------------------- istek gövdeleri
+# ---------------------------------------------------------------- request bodies
 
 
 class DatasetImport(BaseModel):
@@ -37,10 +37,10 @@ class DatasetImport(BaseModel):
 
     name: str = Field(min_length=1, max_length=200)
     description: str | None = Field(default=None, max_length=2000)
-    # Sorular JSONL metni olarak (dosyanın içeriği) ya da hazır nesne listesi olarak verilir.
+    # Questions are given as JSONL text (the file's content) or as a ready list of objects.
     jsonl: str | None = None
     questions: list[dict[str, Any]] | None = None
-    # Aynı adda veri kümesi varsa soruları değiştirilsin mi? (Eski çalıştırmalar kalır.)
+    # If a dataset with the same name exists, should its questions be replaced? (Old runs stay.)
     replace: bool = False
 
     @model_validator(mode="after")
@@ -51,20 +51,20 @@ class DatasetImport(BaseModel):
 
 
 class RunSettings(BaseModel):
-    """Çalıştırma ve deney isteklerinin ortak alanları."""
+    """Fields shared by run and experiment requests."""
 
     model_config = ConfigDict(extra="forbid")
 
     dataset_id: UUID
     name: str | None = Field(default=None, max_length=200)
-    # True: cevap da üretilir ve cevap kalitesi ölçülür (LLM çağrıları; yavaş). False: yalnızca arama.
+    # True: an answer is generated too and answer quality is measured (LLM calls; slow). False: retrieval only.
     with_answers: bool = False
-    # Cevap üretildiğinde LLM hakemi çalışsın mı? Kapalıyken yalnızca kurala dayalı kontroller yapılır.
+    # Should the LLM judge run when an answer is generated? When off, only the rule-based checks are done.
     judge: bool = True
     judge_model: str | None = Field(default=None, min_length=1, max_length=200)
     limit: int | None = Field(default=None, ge=1, le=dataset.MAX_QUESTIONS)
     question_types: list[str] | None = None
-    # Aramayı veri kümesinin beklenen belgeleriyle sınırla (veritabanında başka belgeler varken karşılaştırılabilirlik).
+    # Limit retrieval to the dataset's expected documents (comparability when the database holds other documents).
     scope_to_dataset: bool = False
 
     def run_config(self) -> runner.RunConfig:
@@ -79,18 +79,18 @@ class RunSettings(BaseModel):
 
 
 class RunCreate(RunSettings):
-    # RagOptions alanları sözlük olarak; bilinmeyen alan ya da geçersiz değer 422 döner.
+    # RagOptions fields as a dict; an unknown field or an invalid value returns 422.
     options: dict[str, Any] = Field(default_factory=dict)
 
 
 class ExperimentCreate(RunSettings):
     name: str = Field(min_length=1, max_length=200)
-    # Açık yapılandırma listesi (her biri RagOptions sözlüğü; isteğe bağlı `label`) ve/veya çarpım ızgarası.
+    # Explicit configuration list (each a RagOptions dict; optional `label`) and/or a product grid.
     configs: list[dict[str, Any]] | None = None
     grid: dict[str, list[Any]] | None = None
 
 
-# ---------------------------------------------------------------- yardımcılar
+# ---------------------------------------------------------------- helpers
 
 
 def _progress(run: dict) -> dict:
@@ -108,7 +108,7 @@ def _run_view(run: dict, with_metrics: bool = True) -> dict:
 
 
 def _headline(metrics: dict | None) -> dict | None:
-    """Listelerde gösterilecek birkaç ana sayı (tam özet `metrics` içindedir)."""
+    """A few headline numbers to show in lists (the full summary is in `metrics`)."""
     if not metrics:
         return None
     retrieval, answers = metrics.get("retrieval") or {}, metrics.get("answers") or {}
@@ -150,7 +150,7 @@ async def _experiment_or_404(experiment_id: UUID) -> dict:
 
 
 async def _cases(dataset_id: UUID, config: runner.RunConfig) -> tuple[list[dict], int]:
-    """(veri kümesinin tüm soruları, seçime uyan soru sayısı). Kapsam (`scope_to_dataset`) tüm sorulara göre kurulur."""
+    """(all the dataset's questions, number matching the selection). `scope_to_dataset` is built from all questions."""
     questions = await store.get_questions(dataset_id)
     selected = len(runner.select_cases(questions, config))
     if not selected:
@@ -177,12 +177,12 @@ def _json_export(payload: dict, filename: str) -> Response:
     )
 
 
-# ---------------------------------------------------------------- seçenekler
+# ---------------------------------------------------------------- options
 
 
 @router.get("/options")
 async def options():
-    """Arayüzün form kurması için: RagOptions şeması ve varsayılanları, soru türleri, hata etiketleri."""
+    """For the UI to build its form: the RagOptions schema and defaults, question types, error tags."""
     return {
         "rag_options_schema": RagOptions.model_json_schema(),
         "rag_options_defaults": RagOptions().resolved().model_dump(mode="json"),
@@ -193,7 +193,7 @@ async def options():
     }
 
 
-# ---------------------------------------------------------------- veri kümeleri
+# ---------------------------------------------------------------- datasets
 
 
 @router.get("/datasets")
@@ -225,7 +225,7 @@ async def get_dataset(dataset_id: UUID):
 
 @router.get("/datasets/{dataset_id}/export", response_class=PlainTextResponse)
 async def export_dataset(dataset_id: UUID):
-    """Veri kümesini içe aktarılabilir JSONL olarak verir."""
+    """Returns the dataset as importable JSONL."""
     await _dataset_or_404(dataset_id)
     lines = [
         json.dumps(dataset.to_jsonl_record(q), ensure_ascii=False) for q in await store.get_questions(dataset_id)
@@ -242,7 +242,7 @@ async def delete_dataset(dataset_id: UUID):
     await store.delete_dataset(dataset_id)
 
 
-# ---------------------------------------------------------------- çalıştırmalar
+# ---------------------------------------------------------------- runs
 
 
 @router.post("/runs", status_code=202)
@@ -291,7 +291,7 @@ async def list_runs(
 
 @router.get("/runs/{run_id}")
 async def get_run(run_id: UUID):
-    """Durum, ilerleme ve özet metrikler. Soru bazında sonuçlar için `/runs/{id}/results`."""
+    """Status, progress and summary metrics. For per-question results use `/runs/{id}/results`."""
     return _run_view(await _run_or_404(run_id))
 
 
@@ -341,7 +341,7 @@ async def export_run(run_id: UUID, format: ExportFormat = "json"):
     return _json_export({"run": _run_view(run), "results": results}, f"eval-run-{run_id}.json")
 
 
-# ---------------------------------------------------------------- karşılaştırma
+# ---------------------------------------------------------------- comparison
 
 
 async def _comparison(base: UUID, candidate: UUID) -> dict:
@@ -358,7 +358,7 @@ async def _comparison(base: UUID, candidate: UUID) -> dict:
 
 @router.get("/compare")
 async def compare_runs(base: UUID, candidate: UUID):
-    """`base`'e göre `candidate`: metrik farkları ve hangi sorularda iyileşme/gerileme olduğu."""
+    """`candidate` relative to `base`: metric differences and which questions improved/regressed."""
     return await _comparison(base, candidate)
 
 
@@ -370,7 +370,7 @@ async def export_comparison(base: UUID, candidate: UUID, format: ExportFormat = 
     return _json_export(comparison, "eval-compare.json")
 
 
-# ---------------------------------------------------------------- deney matrisi
+# ---------------------------------------------------------------- experiment matrix
 
 
 def _experiment_status(runs: list[dict]) -> str:
@@ -407,7 +407,7 @@ def _experiment_view(experiment: dict, runs: list[dict]) -> dict:
 
 @router.post("/experiments", status_code=202)
 async def create_experiment(body: ExperimentCreate):
-    """Yapılandırmaları sırayla çalıştırır. Geçersiz/var olmayan seçenek içerenler atlanır ve nedeni kaydedilir."""
+    """Runs the configurations in order. Those with an invalid/nonexistent option are skipped, with the reason saved."""
     found = await _dataset_or_404(body.dataset_id)
     try:
         entries = matrix.plan(body.configs, body.grid)
@@ -457,7 +457,7 @@ async def list_experiments(limit: int = Query(20, ge=1, le=200), offset: int = Q
 
 @router.get("/experiments/{experiment_id}")
 async def get_experiment(experiment_id: UUID):
-    """Deneyin özet tablosu: her yapılandırma bir satır (`rows`), atlananlar nedenleriyle (`skipped`)."""
+    """The experiment's summary table: each configuration is a row (`rows`), skipped ones with reasons (`skipped`)."""
     experiment = await _experiment_or_404(experiment_id)
     return _experiment_view(experiment, await store.experiment_runs(experiment_id))
 

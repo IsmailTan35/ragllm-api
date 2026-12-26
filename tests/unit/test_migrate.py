@@ -1,4 +1,4 @@
-"""Migration dosyalarının keşfi, sıralaması ve yer tutucu; veritabanı gerektirmez."""
+"""Discovery and ordering of migration files and the placeholder; needs no database."""
 
 import re
 
@@ -47,7 +47,7 @@ def test_discover_rejects_duplicate_numbers(tmp_path):
 def test_pending_returns_unapplied_in_order_including_gaps(tmp_path):
     _write(tmp_path, "0001_a.sql", "0002_b.sql", "0012_c.sql", "0020_d.sql", "0041_e.sql")
     found = discover(tmp_path)
-    # 0020 uygulanmışken sonradan eklenen 0012 de uygulanır (paralel session'lar farklı aralık kullanır).
+    # With 0020 applied, a 0012 added later is applied too (parallel sessions use different ranges).
     assert [m.version for m in pending(found, {1, 20})] == [2, 12, 41]
     assert pending(found, {1, 2, 12, 20, 41}) == []
     assert [m.version for m in pending(found, set())] == [1, 2, 12, 20, 41]
@@ -65,7 +65,7 @@ def test_migration_sql_and_checksum(tmp_path):
     assert "vector(1024)" in migration.sql(1024)
     crlf = migration.checksum()
     path.write_bytes(b"CREATE TABLE c (e vector(__EMBED_DIM__));\n")
-    # Satır sonu farkı (Windows'ta checkout) sağlama toplamını değiştirmez; içerik değişikliği değiştirir.
+    # A line-ending difference (checkout on Windows) does not change the checksum; a content change does.
     assert migration.checksum() == crlf
     path.write_bytes(b"CREATE TABLE c (e vector(__EMBED_DIM__), x int);\n")
     assert migration.checksum() != crlf
@@ -79,12 +79,12 @@ def test_real_migrations_are_valid():
     for migration in found:
         sql = migration.sql(1024)
         assert "__EMBED_DIM__" not in sql
-        # Her dosya bir transaction içinde çalışır; CONCURRENTLY orada kullanılamaz.
+        # Each file runs inside a transaction; CONCURRENTLY cannot be used there.
         assert "CONCURRENTLY" not in sql.upper()
 
 
 def test_initial_migration_is_safe_on_existing_database():
-    """0001, tabloların zaten var olduğu veritabanında da geçmeli: her CREATE `IF NOT EXISTS` ile yazılır."""
+    """0001 must also pass on a database where the tables already exist: every CREATE uses `IF NOT EXISTS`."""
     sql = (migrate.MIGRATIONS_DIR / "0001_initial.sql").read_text(encoding="utf-8")
     creates = re.findall(r"^CREATE\s+.*$", sql, flags=re.MULTILINE)
     assert len(creates) >= 8

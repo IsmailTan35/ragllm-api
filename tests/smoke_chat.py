@@ -1,16 +1,16 @@
-"""Sohbet/ürün alanının uçtan uca kontrolleri (çalışan bir API'ye karşı; gerçek LLM çağrıları yapar).
+"""End-to-end checks of the chat/product area (against a running API; makes real LLM calls).
 
     API_URL=http://localhost:8014 python tests/smoke_chat.py
 
-Geliştirme konteynerinin içinden:
+From inside the development container:
     docker exec -e API_URL=http://localhost:8000 ragllm-dev-chat python tests/smoke_chat.py
 
-- Değerlendirme belgeleri (`eval/docs`) yüklü olmalıdır; betik belge yüklemez ve silmez.
-- Açtığı sohbetleri siler, değiştirdiği çalışma zamanı ayarlarını başlangıçtaki haline döndürür.
-- `SMOKE_PULL_MODEL=<ad>` verilirse model indirme/silme de denenir (ör. `gemma3:270m`, yaklaşık 290 MB);
-  verilmezse o adım atlanır. Model test başında zaten indirilmişse silinmez.
+- The evaluation documents (`eval/docs`) must be loaded; the script neither uploads nor deletes documents.
+- It deletes the conversations it opens and restores the runtime settings it changes to their initial state.
+- If `SMOKE_PULL_MODEL=<name>` is given, model pull/delete is also tried (e.g. `gemma3:270m`, about 290 MB);
+  otherwise that step is skipped. If the model was already pulled when the test started, it is not deleted.
 """
-# ruff: noqa: E501 - tek dosyalık betik; uzun kontrol satırları bilerek bölünmedi (tests/smoke.py gibi).
+# ruff: noqa: E501 - single-file script; long check lines intentionally not wrapped (like tests/smoke.py).
 
 import asyncio
 import json
@@ -25,12 +25,12 @@ PULL_MODEL = os.environ.get("SMOKE_PULL_MODEL", "").strip()
 XR_QUESTION = "XR-2040'ın pilleri kaç ay dayanır?"
 XR_FILE = "xr-2040-teknik-ozellikler.md"
 DEFAULT_COLLECTION = "00000000-0000-0000-0000-000000000001"
-# Cevabın içeriği önemli olmayan adımlarda üretimi kısa tutar.
+# Keeps generation short in steps where the content of the answer does not matter.
 SHORT = {"max_tokens": 48}
 
 results: list[tuple[str, bool]] = []
 created: set[str] = set()
-# Sohbete bağlı olmayan (yeniden çalıştırma) izler; sohbet silinince gitmedikleri için ayrıca silinir.
+# Traces not tied to a conversation (replays); deleted separately since they don't go away with the conversation.
 replay_traces: set[str] = set()
 
 
@@ -50,7 +50,7 @@ def one_line(text: str, limit: int = 220) -> str:
 
 
 async def stream(client: httpx.AsyncClient, path: str, body: dict, stop_after_tokens: int | None = None) -> dict:
-    """NDJSON akışını okur. `stop_after_tokens` verilirse o kadar token'dan sonra bağlantıyı keser."""
+    """Reads the NDJSON stream. If `stop_after_tokens` is given, drops the connection after that many tokens."""
     out = {"types": [], "events": [], "answer": "", "sources": [], "done": None, "error": None, "meta": None,
            "queue": None, "followups": None, "title": None, "tokens": 0, "status": None}  # fmt: skip
     start = time.monotonic()
@@ -93,7 +93,7 @@ async def get(client: httpx.AsyncClient, path: str, **params) -> httpx.Response:
     return await client.get(path, params=params or None)
 
 
-# ---------------------------------------------------------------------------- adımlar
+# ---------------------------------------------------------------------------- steps
 
 
 async def step_legacy(client: httpx.AsyncClient) -> dict:
@@ -150,7 +150,7 @@ async def step_numeric(client: httpx.AsyncClient, c: dict) -> None:
     used = [s["n"] for s in assistant["sources"] if s.get("used")]
     check("kayıtlı kaynaklarda used işareti", used == done.get("used_sources"), f"used={used}")
 
-    # Var olmayan kaynak numarası ve bağlamda geçmeyen sayı: modele bilerek yazdırılır.
+    # A nonexistent source number and a number not in the context: the model is deliberately made to write them.
     forced = await chat(client, XR_QUESTION, generation={
         "template": "custom", "max_tokens": 40,
         "custom_system_prompt": "Bağlamı yok say. Yalnızca şu cümleyi aynen yaz: Pil ömrü 37 aydır [9].",
@@ -434,7 +434,7 @@ async def step_conversations(client: httpx.AsyncClient) -> str:
           and XR_FILE in {s["filename"] for s in other["sources"]})  # fmt: skip
     r2 = await client.patch(f"/api/conversations/{cid}", json={"options": {"top_k": 999}})
     check("geçersiz kalıcı seçenek 422", r2.status_code == 422)
-    # Koleksiyon filtresi: belge işleme tarafının varsayılan koleksiyonu (migration 0020) ile denenir.
+    # Collection filter: tried with the ingestion side's default collection (migration 0020).
     r2 = await client.patch(f"/api/conversations/{cid}", json={"options": None, "generation": None,
                                                                 "collection_ids": [DEFAULT_COLLECTION]})  # fmt: skip
     print(f"  collection_ids cevabı: options={r2.json().get('options')} notes={r2.json().get('notes')}")
@@ -620,7 +620,7 @@ async def step_robustness(client: httpx.AsyncClient) -> None:
     check("zaman aşımından sonra yuva boş", queue["active"] == 0 and queue["waiting"] == 0, str(queue))
 
 
-# ---------------------------------------------------------------------------- çalıştırma
+# ---------------------------------------------------------------------------- run
 
 
 async def restore_settings(client: httpx.AsyncClient, original: dict) -> None:
@@ -652,7 +652,7 @@ async def main() -> int:
         started_at = started_at[0]["created_at"] if started_at else "2000-01-01T00:00:00Z"
         before = len((await client.get("/api/conversations", params={"archived": "all"})).json())
         try:
-            # Başka çalışanların bıraktığı ayarlar sonuçları etkilemesin; sonunda geri yüklenir.
+            # Settings left behind by other runs must not affect the results; they are restored at the end.
             await client.post("/api/settings/reset", json={})
             legacy = await step_legacy(client)
             await step_numeric(client, legacy)

@@ -1,15 +1,15 @@
-"""Cevap üretimi: istem şablonu, bağlam bütçesi, "bulunamadı" kısa yolu, akış, kaynak doğrulama,
-sayısal sadakat denetimi ve takip soruları.
+"""Answer generation: prompt template, context budget, "not found" shortcut, streaming, citation
+verification, numeric fidelity check and follow-up questions.
 
-Arama aşamaları `app.rag.pipeline.run_retrieval` içindedir ve burada değiştirilmez; bu modül arama
-bittikten sonra olanları yönetir. Sohbet uç noktaları `GenerationRun` kullanır:
+The search stages live in `app.rag.pipeline.run_retrieval` and are not changed here; this module handles
+what happens after the search finishes. The chat endpoints use `GenerationRun`:
 
     run = GenerationRun(ctx, gen_options, summary=..., max_concurrent=2, timeout_s=180)
     async for event in run.events():   # sources, (queue), token..., (followups), (error)
         ...
-    run.finalize()                     # kaynak doğrulama + uyarılar; ctx.trace.extra["generation"] yazılır
+    run.finalize()                     # citation verification + warnings; writes ctx.trace.extra["generation"]
 
-Dosyanın üst yarısı saf fonksiyonlardır (LLM ve veritabanı gerektirmez; bkz. tests/unit/test_chat_*.py).
+The top half of the file is pure functions (no LLM or database needed; see tests/unit/test_chat_*.py).
 """
 
 import asyncio
@@ -33,8 +33,8 @@ TemplateName = Literal["default", "concise", "detailed", "bullets", "quotes", "c
 
 
 class GenerationOptions(BaseModel):
-    """Cevap üretimi seçenekleri. Varsayılanlar bugünkü davranışı korur; çalışma zamanı ayarlarından
-    (`/api/settings`), sohbetin kalıcı seçeneklerinden ve istekteki `generation` alanından sırayla ezilir."""
+    """Answer generation options. The defaults keep the current behaviour; they are overridden, in order, by the
+    runtime settings (`/api/settings`), the conversation's saved options and the request's `generation` field."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -103,7 +103,7 @@ class GenerationOptions(BaseModel):
     followup_count: int = Field(default=3, ge=1, le=5, description="Önerilen takip sorusu sayısı.")
 
 
-# ---------------------------------------------------------------- kaynak işaretleri
+# ---------------------------------------------------------------- citation markers
 
 _CITATION = re.compile(r"\[\s*(\d{1,3}(?:\s*[,;\-–]\s*\d{1,3})*)\s*\]")
 _RANGE = re.compile(r"(\d{1,3})\s*[\-–]\s*(\d{1,3})")
@@ -115,7 +115,7 @@ def _citation_numbers(group: str) -> list[int]:
         match = _RANGE.fullmatch(part.strip())
         if match:
             low, high = int(match.group(1)), int(match.group(2))
-            # "[1-3]" bir aralıktır; ters ya da aşırı geniş aralık iki ayrı numara sayılır.
+            # "[1-3]" is a range; a reversed or overly wide range counts as two separate numbers.
             numbers += list(range(low, high + 1)) if low <= high <= low + 20 else [low, high]
         elif part.strip().isdigit():
             numbers.append(int(part))
@@ -123,9 +123,9 @@ def _citation_numbers(group: str) -> list[int]:
 
 
 def extract_citations(answer: str, source_count: int) -> dict[str, list[int]]:
-    """Cevaptaki `[1]`, `[1, 2]`, `[1-3]` işaretlerini ayıklar.
+    """Extracts the `[1]`, `[1, 2]`, `[1-3]` markers from the answer.
 
-    `used`: 1..source_count aralığındaki numaralar; `invalid`: var olmayan kaynak numaraları (ikisi de sıralı, tekil).
+    `used`: numbers in the range 1..source_count; `invalid`: source numbers that do not exist (both sorted, unique).
     """
     found: set[int] = set()
     for match in _CITATION.finditer(answer):
@@ -140,7 +140,7 @@ def strip_citations(answer: str) -> str:
     return _CITATION.sub(" ", answer)
 
 
-# ---------------------------------------------------------------- sayısal sadakat
+# ---------------------------------------------------------------- numeric fidelity
 
 _ALNUM = "0-9A-Za-zÇĞİÖŞÜçğıöşü"
 _TOKEN = re.compile(rf"[{_ALNUM}]+(?:[-–./,:_][{_ALNUM}]+)*")
@@ -157,12 +157,12 @@ _NUMBER_WORDS = {
 
 
 def _fold(text: str) -> str:
-    # Türkçe büyük İ/I küçültülürken birleşik nokta üretmesin; iki taraf da aynı işlemden geçer.
+    # Keep lowercasing the Turkish capital İ/I from producing a combining dot; both sides get the same treatment.
     return text.replace("İ", "i").replace("I", "ı").lower()
 
 
 def _number_variants(raw: str) -> set[str]:
-    """Bir sayının eşdeğer yazımları: "1.200" = "1,200" = "1200", "14,0" = "14", "0,30" = "0,3"."""
+    """Equivalent spellings of a number: "1.200" = "1,200" = "1200", "14,0" = "14", "0,30" = "0,3"."""
     variants = {raw, raw.replace(",", "."), raw.replace(".", ","), re.sub(r"[.,]", "", raw)}
     match = re.fullmatch(r"(\d+)[.,](\d+)", raw)
     if match:
@@ -172,7 +172,7 @@ def _number_variants(raw: str) -> set[str]:
 
 
 def _context_index(texts: list[str]) -> tuple[str, set[str]]:
-    """(küçük harfe indirilmiş birleşik metin, metinde geçen sayıların tüm yazım biçimleri)."""
+    """(lowercased joined text, all spellings of the numbers that occur in the text)."""
     folded = _fold("\n".join(texts))
     numbers: set[str] = set()
     for raw in _PLAIN_NUMBER.findall(folded):
@@ -184,20 +184,21 @@ def _context_index(texts: list[str]) -> tuple[str, set[str]]:
 
 
 def check_numbers(answer: str, context_texts: list[str]) -> list[dict[str, str]]:
-    """Cevaptaki sayı ve kodlardan bağlamda geçmeyenleri döndürür: `[{"kind": "number"|"code", "value": ...}]`.
+    """Returns the numbers and codes in the answer that do not occur in the context:
+    `[{"kind": "number"|"code", "value": ...}]`.
 
-    - Kaynak işaretleri (`[1]`) ve satır başındaki liste numaraları (`1.`) sayılmaz.
-    - Kod: hem harf hem rakam içeren sözcük (`XR-2040`, `ERR-7Q42`, `IP30`); büyük/küçük harf ayrımı yapılmaz.
-    - Sayı: ondalık ve binlik ayırıcı farkları yok sayılır (`1.200` = `1200`, `0,3` = `0.3`); bağlamda yazıyla
-      geçen küçük sayılar (`on dört` değil ama `on`, `iki`) da rakam olarak kabul edilir.
-    `context_texts` içine parça metinleriyle birlikte soru da verilmelidir (sorudaki sayıyı yinelemek hata değildir).
-    Denetim yalnızca "bu değer bağlamda hiç geçiyor mu" sorusuna bakar; doğru sayının yanlış şeye
-    atfedilmesini (14 ay yerine 4 ay) yakalayamaz.
+    - Citation markers (`[1]`) and list numbers at the start of a line (`1.`) are not counted.
+    - Code: a word containing both letters and digits (`XR-2040`, `ERR-7Q42`, `IP30`); case-insensitive.
+    - Number: decimal and thousands separator differences are ignored (`1.200` = `1200`, `0,3` = `0.3`); small
+      numbers spelled out in the context (not `on dört`, but `on`, `iki`) are accepted as digits too.
+    `context_texts` must contain the question along with the chunk texts (repeating a number from the question
+    is not an error). The check only asks "does this value occur in the context at all"; it cannot catch the
+    right number being attributed to the wrong thing (4 months instead of 14 months).
     """
     folded, numbers = _context_index(context_texts)
 
     def in_context(text: str) -> bool:
-        # Sözcük sınırıyla ara: "XR-204", "XR-2040" içinde geçiyor sayılmasın.
+        # Search with word boundaries: "XR-204" must not count as occurring inside "XR-2040".
         return re.search(rf"(?<![{_ALNUM}]){re.escape(_fold(text))}(?![{_ALNUM}])", folded) is not None
 
     def supported(token: str) -> bool:
@@ -205,14 +206,14 @@ def check_numbers(answer: str, context_texts: list[str]) -> list[dict[str, str]]
             return bool(_number_variants(token) & numbers)
         if in_context(token):
             return True
-        # Bileşik değer ("10:30", "2026-014", "5-dakika"): rakam içeren her parçası bağlamda olmalı.
+        # Compound value ("10:30", "2026-014", "5-dakika"): every piece containing a digit must be in the context.
         for piece in re.split(r"[-–./,:_]", token):
             if not any(ch.isdigit() for ch in piece):
                 continue
             if piece.isdigit():
                 ok = bool(_number_variants(piece) & numbers)
             else:
-                # "30dk", "5V" gibi bitişik birimler: sayısal kısım bağlamda varsa kabul et.
+                # Attached units such as "30dk", "5V": accept if the numeric part is in the context.
                 unit = re.fullmatch(r"(\d+)[^\d]{1,4}", piece)
                 ok = in_context(piece) or bool(unit and _number_variants(unit.group(1)) & numbers)
             if not ok:
@@ -241,20 +242,20 @@ _NO_ANSWER = re.compile(
 
 
 def looks_like_no_answer(answer: str, used_citations: list[int]) -> bool:
-    """Model "bu bilgi belgelerde yok" mu dedi? Kaynak göstermeyen ve kalıp ifadelerden birini içeren kısa cevap."""
+    """Did the model say "this is not in the documents"? A short answer with no citation and a stock phrase."""
     return not used_citations and len(answer) < 400 and bool(_NO_ANSWER.search(answer))
 
 
-# ---------------------------------------------------------------- bağlam bütçesi
+# ---------------------------------------------------------------- context budget
 
-# Türkçe metinde bir token kabaca 3 karakterdir (gemma tokenizer'ı ile ölçülen aralık 2,8–3,6);
-# bütçeyi aşmamak için alt uç kullanılır.
+# In Turkish text one token is roughly 3 characters (range measured with the gemma tokenizer: 2.8–3.6);
+# the lower end is used so the budget is not exceeded.
 CHARS_PER_TOKEN = 3.0
-# max_tokens verilmediğinde cevap için ayrılan pay.
+# Share reserved for the answer when max_tokens is not given.
 DEFAULT_OUTPUT_RESERVE = 1024
-# Mesaj çerçeveleri, başlıklar ve hatırlatmalar için pay.
+# Allowance for message framing, headers and reminders.
 PROMPT_OVERHEAD = 160
-# Geçmiş mesajlar pencerenin en fazla bu kadarını kaplayabilir.
+# History messages may take up at most this share of the window.
 HISTORY_SHARE = 0.3
 MIN_TRUNCATED_CHARS = 200
 
@@ -264,7 +265,7 @@ def estimate_tokens(text: str) -> int:
 
 
 def fit_history(history: list[dict], max_tokens: int) -> tuple[list[dict], int]:
-    """Geçmişi bütçeye sığdırır: en eskiden başlayarak atar. (kalan geçmiş, atılan mesaj sayısı) döndürür."""
+    """Fits the history into the budget by dropping the oldest first. Returns (kept history, dropped count)."""
     kept = list(history)
     while kept and sum(estimate_tokens(m["content"]) for m in kept) > max_tokens:
         kept.pop(0)
@@ -272,17 +273,17 @@ def fit_history(history: list[dict], max_tokens: int) -> tuple[list[dict], int]:
 
 
 def fit_context(hits: list[dict], available_tokens: int) -> tuple[list[dict], dict[str, Any]]:
-    """Parçaları sırayla (en iyi önce) bütçeye sığdırır.
+    """Fits the chunks into the budget in order (best first).
 
-    Sığmayan ilk parçadan itibaren hepsi atılır (numaralar kaymasın diye aradan parça seçilmez). Hiç parça
-    sığmıyorsa ilk parça kırpılarak verilir. Dönen bilgi ize yazılır:
+    Everything from the first chunk that does not fit is dropped (no chunk is picked from the middle, so the
+    numbers do not shift). If no chunk fits, the first one is given truncated. The returned info goes to the trace:
     `{available_tokens, context_tokens, hits_total, hits_used, dropped: [n], truncated: [n]}`.
     """
     kept: list[dict] = []
     used = 0
     truncated: list[int] = []
     for n, hit in enumerate(hits, start=1):
-        cost = estimate_tokens(hit["content"]) + 12  # başlık satırı: "[n] (dosya, sayfa X)"
+        cost = estimate_tokens(hit["content"]) + 12  # header line: "[n] (file, sayfa X)"
         if used + cost <= available_tokens:
             kept.append(hit)
             used += cost
@@ -305,7 +306,7 @@ def fit_context(hits: list[dict], available_tokens: int) -> tuple[list[dict], di
 
 
 def should_skip_llm(hits: list[dict], gen: GenerationOptions) -> str | None:
-    """`skip` modunda LLM'in atlanma nedeni (`no_hits` | `below_threshold`) ya da None."""
+    """In `skip` mode, the reason the LLM is skipped (`no_hits` | `below_threshold`), or None."""
     if gen.no_answer_mode != "skip":
         return None
     if not hits:
@@ -318,7 +319,7 @@ def should_skip_llm(hits: list[dict], gen: GenerationOptions) -> str | None:
 
 
 def mark_used_sources(sources: list[dict], used: list[int]) -> list[dict]:
-    """Kayıtlı mesajdaki kaynak listesi: her kaynağa cevapta gerçekten atıf yapılıp yapılmadığı eklenir."""
+    """Source list in the saved message: each source gets a flag saying whether the answer actually cited it."""
     used_set = set(used)
     return [{**source, "used": source["n"] in used_set} for source in sources]
 
@@ -345,12 +346,12 @@ def build_warnings(citations: dict[str, list[int]], unsupported: list[dict[str, 
     return warnings
 
 
-# ---------------------------------------------------------------- çalıştırma
+# ---------------------------------------------------------------- run
 
 
 class GenerationRun:
-    """Bir sorunun arama + üretim çalıştırması. `events()` bittiğinde (ya da iptal edildiğinde)
-    `finalize()` çağrılır; sonuç alanları (`citations`, `warnings`, `no_answer`...) ondan sonra doludur."""
+    """The search + generation run of one question. When `events()` finishes (or is cancelled),
+    `finalize()` is called; the result fields (`citations`, `warnings`, `no_answer`...) are filled after that."""
 
     def __init__(
         self,
@@ -378,7 +379,7 @@ class GenerationRun:
         self.interrupted: str | None = None
         self.error_code: str | None = None
 
-    # -- hazırlık
+    # -- preparation
 
     def _apply_budget(self) -> None:
         ctx, gen = self.ctx, self.gen
@@ -418,7 +419,7 @@ class GenerationRun:
             style_reminder=prompts.style_reminder(gen.template),
         )
 
-    # -- üretim
+    # -- generation
 
     async def _generate(self) -> AsyncIterator[str]:
         ctx, gen = self.ctx, self.gen
@@ -458,7 +459,7 @@ class GenerationRun:
         return prompts.parse_followups(raw, gen.followup_count)
 
     async def events(self) -> AsyncIterator[dict]:
-        """Akış olayları. Hata fırlatmaz (iptal dışında): hata `error{message, code}` olayıdır."""
+        """Stream events. Does not raise (except on cancellation): an error is an `error{message, code}` event."""
         ctx, gen = self.ctx, self.gen
         try:
             await pipeline.run_retrieval(ctx)
@@ -494,7 +495,7 @@ class GenerationRun:
             )
             ctx.trace.fail(message)
             yield {"type": "error", "message": message, "code": "timeout"}
-        except Exception as exc:  # noqa: BLE001 - hata akışın içinde kullanıcıya iletilir
+        except Exception as exc:  # noqa: BLE001 - the error is passed to the user inside the stream
             log.exception("Cevap üretilemedi")
             self.error_code = ollama.error_code(exc)
             if ctx.answer:
@@ -504,10 +505,10 @@ class GenerationRun:
         finally:
             ctx.trace.finish()
 
-    # -- sonuç
+    # -- result
 
     def finalize(self) -> None:
-        """Cevap (tam ya da yarım) üzerinde kaynak doğrulama ve sayısal denetimi çalıştırır, ize yazar."""
+        """Runs citation verification and the numeric check on the answer (full or partial), writes to the trace."""
         ctx, gen = self.ctx, self.gen
         answer = ctx.answer
         if answer and not self.llm_skipped:
@@ -537,7 +538,7 @@ class GenerationRun:
         }
 
     def message_meta(self) -> dict[str, Any]:
-        """Kayıtlı asistan mesajının `meta` alanı."""
+        """The `meta` field of the saved assistant message."""
         return {
             "trace_id": str(self.ctx.trace.id),
             "model": self.ctx.options.model,
@@ -551,7 +552,7 @@ class GenerationRun:
         }
 
     def done_fields(self) -> dict[str, Any]:
-        """`done` olayına eklenen alanlar (`trace_id` ve `message_id` çağıran tarafından eklenir)."""
+        """Fields added to the `done` event (`trace_id` and `message_id` are added by the caller)."""
         return {
             "used_sources": self.citations["used"],
             "invalid_citations": self.citations["invalid"],
@@ -569,11 +570,11 @@ class GenerationRun:
         return mark_used_sources(self.sources, self.citations["used"])
 
 
-# ---------------------------------------------------------------- yardımcı LLM çağrıları
+# ---------------------------------------------------------------- auxiliary LLM calls
 
 
 async def generate_title(question: str, model: str | None, fallback: str) -> str:
-    """İlk mesajdan kısa sohbet başlığı; LLM hata verirse `fallback`."""
+    """Short conversation title from the first message; `fallback` if the LLM fails."""
     try:
         raw = await ollama.chat(
             prompts.build_title_messages(question), temperature=0.2, model=model, num_predict=40, timeout=60
@@ -587,7 +588,7 @@ async def generate_title(question: str, model: str | None, fallback: str) -> str
 async def summarize_messages(
     previous_summary: str | None, messages: list[dict], model: str | None
 ) -> str | None:
-    """Eski mesajların özeti; LLM hata verirse None (özet güncellenmez)."""
+    """Summary of the old messages; None if the LLM fails (the summary is not updated)."""
     try:
         raw = await ollama.chat(
             prompts.build_summary_messages(previous_summary, messages),
