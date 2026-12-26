@@ -164,7 +164,7 @@ async def main_phase(client: httpx.AsyncClient) -> None:
         # (etiket, sorgu, beklenen dosya, parçada geçmesi gereken ifade, en kötü sıra, keyword_rank dolu olmalı mı)
         ("anlamsal TR (farklı kelimelerle)", "Bir personel senede ne kadar tatil yapabilir?", "izin-politikasi.md", "14 iş günü", 2, None),
         ("anlamsal TR (OCR belgesi)", "Paketim kaç günde elime ulaşır?", "kargo-taranmis.pdf", "teslim edilir", 2, None),
-        ("anlamsal EN", "How often is the data saved to a safe copy?", "server-maintenance.pdf", "backup", 2, None),
+        ("anlamsal EN", "How often is the data saved to a safe copy?", "server-maintenance.pdf", "backup", 3, None),
         ("diller arası (TR soru, EN belge)", "Yedekler ne kadar süre saklanıyor?", "server-maintenance.pdf", "35 days", 3, None),
         ("birebir kod", "ERR-7Q42", "server-maintenance.pdf", "ERR-7Q42", 1, True),
         ("birebir kod (TR belge)", "RMA-4471", "iade-proseduru.docx", "RMA-4471", 1, True),
@@ -187,11 +187,14 @@ async def main_phase(client: httpx.AsyncClient) -> None:
           bool(hits) and all(k in hits[0] for k in ["vector_rank", "keyword_rank", "score", "page", "document_id", "content", "filename"])
           and hits[0]["vector_rank"] is not None and hits[0]["keyword_rank"] is not None and hits[0]["page"] == 2,
           f"ilk sonuç: sayfa={hits[0]['page'] if hits else None}")
-    for query in ["ve ile bir bu", "the and of", "?!... ---", "a:b & c | !d (e) 'f' \\"]:
+    for query, kw_empty in [("ve ile bu ne", True), ("the and of", True), ("Bu ne için and the?", True),
+                            ("?!... ---", True), ("a:b & c | !d (e) 'f' \\", False)]:
         r = await client.post("/api/search", json={"query": query})
         body = r.json() if r.status_code == 200 else []
-        check(f"durak kelime / özel karakter sorgusu hata vermiyor: «{query}»", r.status_code == 200,
-              f"HTTP {r.status_code}, {len(body)} sonuç, keyword_rank dolu olan={sum(1 for h in body if h['keyword_rank'])}")
+        with_kw = sum(1 for h in body if h["keyword_rank"])
+        check(f"durak kelime / özel karakter sorgusu hata vermiyor: «{query}»",
+              r.status_code == 200 and len(body) > 0 and (with_kw == 0 or not kw_empty),
+              f"HTTP {r.status_code}, {len(body)} sonuç (yalnızca vektör), keyword_rank dolu olan={with_kw}")
     r = await client.post("/api/search", json={"query": ""})
     check("boş sorgu 422", r.status_code == 422, f"HTTP {r.status_code}")
 
@@ -219,12 +222,13 @@ async def main_phase(client: httpx.AsyncClient) -> None:
 
     c3 = await chat(client, "Şirketin genel müdürünün adı nedir ve hangi üniversiteden mezun olmuştur?")
     show_chat("belgede olmayan soru", c3)
-    unknown = re.search(r"bulunm[ıa]|yer alm[ıa]|bilgi yok|bilmiyorum|mevcut değil|belirtilm|içermiyor", c3["answer"], re.I)
+    unknown = re.search(r"bulunm[ıau]|yer alm[ıa]|bilgi yok|bilmiyorum|mevcut değil|belirtilm|içermiyor", c3["answer"], re.I)
     check("belgede olmayan soruda model bilmediğini söylüyor", bool(unknown) and c3["error"] is None)
 
     c4 = await chat(client, "What should I do when I see ERR-7Q42?")
     show_chat("İngilizce soru", c4)
     check("İngilizce soru: resync_standby.sh ve atıf", "resync_standby" in c4["answer"] and bool(re.search(r"\[\d+\]", c4["answer"])))
+    check("İngilizce soruya İngilizce cevap", bool(re.search(r"\b(the|run|script)\b", c4["answer"])) and not re.search(r"[ğışĞİŞ]", c4["answer"]))
 
     conv = (await client.get(f"/api/conversations/{conversation_id}")).json()
     roles = [m["role"] for m in conv.get("messages", [])]

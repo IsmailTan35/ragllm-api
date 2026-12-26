@@ -11,12 +11,17 @@ HYBRID_SQL = """
 WITH q AS (
     -- Sorudaki kelimeleri VEYA ile bağla: doğal dildeki bir soruda tüm kelimelerin
     -- aynı parçada geçmesini beklemek fazla katı olur.
-    SELECT NULLIF(
-        replace(
-            (plainto_tsquery('turkish', %(query)s) || plainto_tsquery('english', %(query)s))::text,
-            '&', '|'
-        ), ''
+    -- Kelimeler tek tek işlenir ve iki dilden birinde durak kelime olan atılır: yoksa
+    -- "ne", "bir", "ve" gibi Türkçe durak kelimeler İngilizce sözlükte sıradan kelime
+    -- sayılır ("the", "and" de Türkçe sözlükte) ve neredeyse her parçayla eşleşip
+    -- anahtar kelime sıralamasını bozar. Hiç kelime kalmazsa tsq NULL olur, eşleşme çıkmaz.
+    SELECT string_agg(
+        replace((plainto_tsquery('turkish', w) || plainto_tsquery('english', w))::text, '&', '|'),
+        ' | '
     )::tsquery AS tsq
+    FROM unnest(tsvector_to_array(to_tsvector('simple', %(query)s))) AS w
+    WHERE numnode(plainto_tsquery('turkish', w)) > 0
+      AND numnode(plainto_tsquery('english', w)) > 0
 ),
 vec AS (
     SELECT id, ROW_NUMBER() OVER (ORDER BY dist) AS rank

@@ -214,7 +214,15 @@ def _build_messages(history: list[dict], message: str, hits: list[dict]) -> list
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
     messages += [{"role": m["role"], "content": m["content"]} for m in history]
-    messages.append({"role": "user", "content": f"Bağlam:\n{context}\n\nSoru: {message}"})
+    # Dil hatırlatması soruya bitişik durur: sistem istemi ve bağlam Türkçe olunca küçük model
+    # İngilizce soruya da Türkçe cevap veriyordu.
+    messages.append(
+        {
+            "role": "user",
+            "content": f"Bağlam:\n{context}\n\nSoru: {message}\n\n"
+            "(Cevabı sorunun yazıldığı dilde ver. Answer in the same language as the question.)",
+        }
+    )
     return messages
 
 

@@ -1,6 +1,6 @@
 """Smoke testi için örnek belgeleri üretir (backend imajının içinde çalışır).
 
-    docker compose run --rm --no-deps -v ./backend/tests:/tests backend python /tests/make_fixtures.py
+    docker compose run --rm --no-deps -v ./tests:/tests backend python /tests/make_fixtures.py
 """
 
 from pathlib import Path

@@ -1,0 +1,30 @@
+{"question": "Bireysel müşteriler için iade süresi kaç takvim günüdür?", "expected_file": "iade-politikasi.md"}
+{"question": "Aldığım cihazdan vazgeçtim, paramı ne zaman kartımda görürüm?", "expected_file": "iade-politikasi.md"}
+{"question": "Yılbaşı alışverişlerinde geri gönderme hakkı hangi tarihe kadar uzuyor?", "expected_file": "iade-politikasi.md"}
+{"question": "İki yıldır çalışan birinin yıllık izin hakkı kaç iş günü?", "expected_file": "izin-yonetmeligi.md"}
+{"question": "Evleneceğim, kaç gün tatil kullanabilirim?", "expected_file": "izin-yonetmeligi.md"}
+{"question": "Kullanmadığım izinlerimin ne kadarı gelecek seneye aktarılıyor?", "expected_file": "izin-yonetmeligi.md"}
+{"question": "How many days per week can office staff work from home?", "expected_file": "izin-yonetmeligi.md"}
+{"question": "XR-2040'ın pilleri yaklaşık kaç ay dayanır?", "expected_file": "xr-2040-teknik-ozellikler.md"}
+{"question": "MK-XR2040-G hangi renk?", "expected_file": "xr-2040-teknik-ozellikler.md"}
+{"question": "What does the purple light on the XR-2040 sensor mean?", "expected_file": "xr-2040-teknik-ozellikler.md"}
+{"question": "XR-3100'ün elektrik kesintisinde ne kadar süre kayda devam ettiği yazıyor?", "expected_file": "xr-3100-datasheet.md"}
+{"question": "What is the default Modbus address of the XR-3100?", "expected_file": "xr-3100-datasheet.md"}
+{"question": "MK-DIN35 parça numarası ne işe yarar?", "expected_file": "xr-3100-datasheet.md"}
+{"question": "How long does the pairing window stay open after I hold the Pair button on the gateway?", "expected_file": "gw-500-installation-guide.md"}
+{"question": "Ağ geçidini fabrika ayarlarına döndürmek için düğmeye kaç saniye basmalıyım?", "expected_file": "gw-500-installation-guide.md"}
+{"question": "E-41 hata kodu ne anlama geliyor?", "expected_file": "gw-500-installation-guide.md"}
+{"question": "Which outbound port must the firewall allow for the gateway?", "expected_file": "gw-500-installation-guide.md"}
+{"question": "Which version must a gateway already run before it can be upgraded to 4.2.0?", "expected_file": "release-notes.md"}
+{"question": "MK-SEC-2026-014 hangi sürümde giderildi?", "expected_file": "release-notes.md"}
+{"question": "Eski REST arayüzü ne zaman tamamen kapatılacak?", "expected_file": "release-notes.md"}
+{"question": "XR-3100 endüstriyel monitörün garanti süresi ne kadar?", "expected_file": "warranty-terms.md"}
+{"question": "XR-2040 sensörüm bozulursa kaç ay boyunca ücretsiz onarım hakkım var?", "expected_file": "warranty-terms.md"}
+{"question": "How much does the Care Plus plan cost?", "expected_file": "warranty-terms.md"}
+{"question": "Şirket hesaplarındaki şifreler en az kaç karakterli olmalı?", "expected_file": "guvenlik-politikasi.md"}
+{"question": "My work laptop was stolen. How quickly do I have to tell the security team?", "expected_file": "guvenlik-politikasi.md"}
+{"question": "Yedeklerin ne kadar süreyle saklandığını öğrenebilir miyim?", "expected_file": "guvenlik-politikasi.md"}
+{"question": "Ekip planının aylık ücreti nedir?", "expected_file": "sss.txt"}
+{"question": "Telefonuma uyarı mesajları düşmüyor, nasıl çözerim?", "expected_file": "sss.txt"}
+{"question": "Kendi arabamla iş seyahatine çıkarsam kilometre başına ne kadar ödenir?", "expected_file": "travel-expense-policy.txt"}
+{"question": "Uçakta business class hangi durumda kabul ediliyor?", "expected_file": "travel-expense-policy.txt"}

@@ -1,19 +1,19 @@
 # Backend smoke testi (uctan uca). Proje kokunden ya da herhangi bir yerden calistirilabilir:
-#     powershell -ExecutionPolicy Bypass -File backend\tests\smoke.ps1
+#     powershell -ExecutionPolicy Bypass -File tests\smoke.ps1
 # Gerekenler: postgres, ollama ve backend servisleri calisiyor olmali
 #     docker compose up -d --build postgres ollama ollama-pull backend
 # Host'ta Python gerekmez; testler backend imajinin icinde, compose aginda calisir.
 # Not: bu dosya PowerShell 5.1 uyumlulugu icin bilerek ASCII tutuldu.
 
 $ErrorActionPreference = "Stop"
-$root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $root
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $failed = 0
 
 function Invoke-InBackendImage([string[]]$PyArgs) {
     # Yeni bir gecici konteyner: calisan backend'e dokunmaz, tests klasorunu baglar.
-    docker compose run --rm --no-deps -T -e PYTHONWARNINGS=ignore -v "${root}\backend\tests:/tests" -v "ragllm_uploads:/data/uploads:ro" backend python @PyArgs
+    docker compose run --rm --no-deps -T -e PYTHONWARNINGS=ignore -v "${root}\tests:/tests" -v "ragllm_uploads:/data/uploads:ro" backend python @PyArgs | Out-Host
     return $LASTEXITCODE
 }
 
@@ -34,7 +34,7 @@ if ("$pull" -notmatch "exited 0") { Write-Host "  [KALDI] ollama-pull 0 koduyla 
 docker compose exec -T ollama ollama list
 Write-Host (Wait-Health)
 
-if (-not (Test-Path "$root\backend\tests\fixtures\kargo-taranmis.pdf")) {
+if (-not (Test-Path "$root\tests\fixtures\kargo-taranmis.pdf")) {
     Write-Host "== Test dosyalari uretiliyor"
     if ((Invoke-InBackendImage @("/tests/make_fixtures.py")) -ne 0) { throw "Fixture uretimi basarisiz" }
 }
@@ -51,7 +51,7 @@ if ($ps -match "100% GPU") { Write-Host "  [GECTI] modeller tamamen GPU'da" } el
 Write-Host "`n== 7) Backend yeniden baslatiliyor"
 docker compose restart backend | Out-Null
 Write-Host (Wait-Health)
-if (Test-Path "$root\backend\tests\.smoke-state.json") {
+if (Test-Path "$root\tests\.smoke-state.json") {
     if ((Invoke-InBackendImage @("/tests/smoke.py", "persist")) -ne 0) { $failed++ }
 } else {
     Write-Host "  [KALDI] onceki asama durum dosyasi birakmadi"; $failed++

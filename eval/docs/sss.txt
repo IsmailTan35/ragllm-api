@@ -1,0 +1,44 @@
+Mavikuyu Sıkça Sorulan Sorular
+
+SİPARİŞ VE TESLİMAT
+
+Soru: Siparişim ne zaman kargoya verilir?
+Cevap: Hafta içi saat 15.00'e kadar verilen siparişler aynı gün, sonrasında verilenler ertesi iş günü kargoya teslim edilir. Lazer baskılı ürünlerde hazırlık süresi 5 iş günüdür.
+
+Soru: Kargo ücretsiz mi?
+Cevap: 1.500 TL ve üzeri siparişlerde kargo ücretsizdir. Altındaki siparişlerde sabit 89 TL kargo ücreti alınır. Adalara teslimat 2 gün daha uzun sürebilir.
+
+Soru: Yurt dışına gönderim yapıyor musunuz?
+Cevap: Şu anda yalnızca Türkiye ve Avrupa Birliği ülkelerine gönderim yapılmaktadır. Gümrük masrafları alıcıya aittir.
+
+ÖDEME VE FATURA
+
+Soru: Taksit seçeneği var mı?
+Cevap: Anlaşmalı banka kartlarıyla 2.000 TL üzeri alışverişlerde 6 aya kadar taksit yapılabilir.
+
+Soru: Faturamı nereden indirebilirim?
+Cevap: E-fatura, kargo çıkışından sonra müşteri portalındaki "Faturalarım" bölümüne eklenir. Fatura bilgileri yalnızca sipariş kargoya verilmeden önce değiştirilebilir.
+
+BULUT ABONELİĞİ
+
+Soru: Hangi planlar var?
+Cevap: Üç plan vardır. Temel plan ücretsizdir, 5 cihaza kadar destekler ve verileri 30 gün saklar. Ekip planı aylık 249 TL olup 50 cihaza kadar destekler ve verileri 13 ay saklar. Kurumsal planda cihaz sınırı yoktur, saklama süresi 5 yıldır ve tek oturum açma (SSO) desteği bulunur.
+
+Soru: Ödemem geçmezse hesabım silinir mi?
+Cevap: Hayır. Ödeme alınamazsa hesap 14 gün boyunca normal çalışır, ardından salt okunur moda geçer. Veriler 60 gün daha korunur.
+
+MOBİL UYGULAMA
+
+Soru: Uygulama hangi telefonlarda çalışır?
+Cevap: Android 11 ve üzeri ile iOS 16 ve üzeri sürümlerde çalışır.
+
+Soru: Bildirimler gelmiyor, ne yapmalıyım?
+Cevap: Sırasıyla şunları deneyin: telefon ayarlarından uygulama bildirimlerine izin verin, pil tasarrufu kısıtlamasını kaldırın, uygulamada Profil ekranından "Test bildirimi gönder" seçeneğine dokunun. Yine gelmiyorsa uygulamadan çıkış yapıp tekrar giriş yapın.
+
+Soru: Sensörü uygulamada başka bir odaya nasıl taşırım?
+Cevap: Cihaz sayfasında sağ üstteki üç nokta menüsünden "Odayı değiştir" seçilir. Geçmiş ölçümler cihazla birlikte taşınır.
+
+DESTEK
+
+Soru: Destek ekibine nasıl ulaşırım?
+Cevap: Destek portalı her zaman açıktır. Telefon desteği hafta içi 09.00 ile 18.00 arasında 0850 000 00 00 numarasından verilir. Kurumsal plan müşterileri için 7 gün 24 saat acil destek hattı vardır.
