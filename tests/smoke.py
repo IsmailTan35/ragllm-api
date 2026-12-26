@@ -1,0 +1,304 @@
+"""Uçtan uca API smoke testi. Backend imajının içinde, compose ağında çalışır (bkz. smoke.ps1).
+
+    python /tests/smoke.py main      # 1,3,4,5,6. maddeler; kalıcılık için bir belge + sohbet bırakır
+    python /tests/smoke.py persist   # backend yeniden başladıktan sonra: veriler duruyor mu, sonra temizlik
+"""
+
+import asyncio
+import json
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+import httpx
+import psycopg
+
+API = os.environ.get("SMOKE_API", "http://backend:8000")
+DB_URL = os.environ["DATABASE_URL"]
+HERE = Path(__file__).parent
+FIXTURES = HERE / "fixtures"
+STATE = HERE / ".smoke-state.json"
+
+results: list[tuple[str, bool, str]] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> bool:
+    results.append((name, bool(ok), detail))
+    print(f"  [{'GEÇTİ' if ok else 'KALDI'}] {name}" + (f" — {detail}" if detail else ""), flush=True)
+    return bool(ok)
+
+
+def section(title: str) -> None:
+    print(f"\n== {title}", flush=True)
+
+
+async def db_count(sql: str, params: tuple) -> int:
+    async with await psycopg.AsyncConnection.connect(DB_URL) as conn:
+        cur = await conn.execute(sql, params)
+        return (await cur.fetchone())[0]
+
+
+async def upload(client: httpx.AsyncClient, name: str) -> httpx.Response:
+    data = (FIXTURES / name).read_bytes()
+    return await client.post("/api/documents", files=[("files", (name, data, "application/octet-stream"))])
+
+
+async def wait_ready(client: httpx.AsyncClient, document_id: str, timeout: float = 300) -> tuple[dict, float]:
+    start = time.monotonic()
+    while True:
+        docs = (await client.get("/api/documents")).json()
+        doc = next(d for d in docs if d["id"] == document_id)
+        if doc["status"] != "processing" or time.monotonic() - start > timeout:
+            return doc, time.monotonic() - start
+        await asyncio.sleep(0.2)
+
+
+async def search(client: httpx.AsyncClient, query: str, top_k: int | None = None) -> list[dict]:
+    body = {"query": query} | ({"top_k": top_k} if top_k else {})
+    r = await client.post("/api/search", json=body)
+    r.raise_for_status()
+    return r.json()
+
+
+def rank_of(hits: list[dict], filename: str, needle: str | None = None) -> int | None:
+    for i, hit in enumerate(hits, start=1):
+        if hit["filename"] == filename and (needle is None or needle.lower() in hit["content"].lower()):
+            return i
+    return None
+
+
+async def chat(client: httpx.AsyncClient, message: str, conversation_id: str | None = None) -> dict:
+    """NDJSON akışını okur; olay sırasını, cevabı ve gecikmeleri döndürür."""
+    body = {"message": message} | ({"conversation_id": conversation_id} if conversation_id else {})
+    out = {"types": [], "answer": "", "sources": [], "query": None, "conversation_id": None,
+           "error": None, "t_sources": None, "t_first_token": None, "tokens": 0}
+    start = time.monotonic()
+    async with client.stream("POST", "/api/chat", json=body) as r:
+        out["status"] = r.status_code
+        out["content_type"] = r.headers.get("content-type", "")
+        async for line in r.aiter_lines():
+            if not line.strip():
+                continue
+            event = json.loads(line)
+            kind = event["type"]
+            if kind != "token" or not out["types"] or out["types"][-1] != "token":
+                out["types"].append(kind)
+            if kind == "meta":
+                out["conversation_id"] = event["conversation_id"]
+            elif kind == "sources":
+                out["sources"], out["query"] = event["sources"], event.get("query")
+                out["t_sources"] = time.monotonic() - start
+            elif kind == "token":
+                if out["t_first_token"] is None:
+                    out["t_first_token"] = time.monotonic() - start
+                out["answer"] += event["text"]
+                out["tokens"] += 1
+            elif kind == "error":
+                out["error"] = event["message"]
+    out["t_total"] = time.monotonic() - start
+    return out
+
+
+def show_chat(label: str, c: dict) -> None:
+    answer = " ".join(c["answer"].split())
+    print(f"  {label}: sıra={c['types']} kaynak={len(c['sources'])} "
+          f"kaynaklar_gecikme={c['t_sources'] or 0:.2f}s ilk_token={c['t_first_token'] or 0:.2f}s "
+          f"toplam={c['t_total']:.2f}s parça_sayısı={c['tokens']}")
+    if c["query"]:
+        print(f"    arama sorgusu: {c['query']}")
+    print(f"    cevap: {answer[:400]}", flush=True)
+
+
+# ---------------------------------------------------------------------------- main
+
+
+async def main_phase(client: httpx.AsyncClient) -> None:
+    section("1) Sağlık")
+    health = (await client.get("/api/health")).json()
+    print(f"  {health}")
+    check("health: embed_ready ve llm_ready true", health.get("embed_ready") and health.get("llm_ready"))
+
+    # Önceki yarım kalmış çalıştırmalardan kalan test belgelerini temizle (yalnızca fixture adları).
+    names = {p.name for p in FIXTURES.iterdir()}
+    for doc in (await client.get("/api/documents")).json():
+        if doc["filename"] in names:
+            await client.delete(f"/api/documents/{doc['id']}")
+
+    section("3) Belge işleme")
+    expectations = {
+        "izin-politikasi.md": {"used_ocr": False, "pages": 1, "chunks": (2, 4)},
+        "iade-proseduru.docx": {"used_ocr": False, "pages": 1, "chunks": (1, 3)},
+        "server-maintenance.pdf": {"used_ocr": False, "pages": 2, "chunks": (2, 4)},
+        "kargo-taranmis.pdf": {"used_ocr": True, "pages": 1, "chunks": (1, 2)},
+    }
+    ids: dict[str, str] = {}
+    for name, want in expectations.items():
+        r = await upload(client, name)
+        if not check(f"{name}: yükleme 202", r.status_code == 202, f"HTTP {r.status_code}"):
+            print(f"    {r.text[:300]}")
+            continue
+        ids[name] = r.json()[0]["id"]
+        doc, seconds = await wait_ready(client, ids[name])
+        lo, hi = want["chunks"]
+        ok = (doc["status"] == "ready" and lo <= (doc["chunk_count"] or 0) <= hi
+              and doc["used_ocr"] == want["used_ocr"] and doc["page_count"] == want["pages"])
+        check(
+            f"{name}: ready, parça sayısı {lo}-{hi}, used_ocr={want['used_ocr']}", ok,
+            f"durum={doc['status']} parça={doc['chunk_count']} sayfa={doc['page_count']} "
+            f"used_ocr={doc['used_ocr']} süre={seconds:.1f}s hata={doc['error']}",
+        )
+    r = await upload(client, "desteklenmeyen.xyz")
+    check("desteklenmeyen uzantı 400", r.status_code == 400, f"HTTP {r.status_code} {r.text[:120]}")
+
+    if "kargo-taranmis.pdf" in ids:
+        hits = await search(client, "kargo ücretsiz 750 lira", 3)
+        ocr_hit = next((h for h in hits if h["filename"] == "kargo-taranmis.pdf"), None)
+        text = ocr_hit["content"] if ocr_hit else ""
+        check("OCR metni Türkçe karakterleri doğru okumuş", all(w in text for w in ["Siparişler", "ücretsizdir", "İstanbul"]),
+              " ".join(text.split())[:160])
+
+    section("4) Arama")
+    cases = [
+        # (etiket, sorgu, beklenen dosya, parçada geçmesi gereken ifade, en kötü sıra, keyword_rank dolu olmalı mı)
+        ("anlamsal TR (farklı kelimelerle)", "Bir personel senede ne kadar tatil yapabilir?", "izin-politikasi.md", "14 iş günü", 2, None),
+        ("anlamsal TR (OCR belgesi)", "Paketim kaç günde elime ulaşır?", "kargo-taranmis.pdf", "teslim edilir", 2, None),
+        ("anlamsal EN", "How often is the data saved to a safe copy?", "server-maintenance.pdf", "backup", 2, None),
+        ("diller arası (TR soru, EN belge)", "Yedekler ne kadar süre saklanıyor?", "server-maintenance.pdf", "35 days", 3, None),
+        ("birebir kod", "ERR-7Q42", "server-maintenance.pdf", "ERR-7Q42", 1, True),
+        ("birebir kod (TR belge)", "RMA-4471", "iade-proseduru.docx", "RMA-4471", 1, True),
+        ("TR çekim: 'kargo' ~ 'kargoya/kargo'", "kargoların teslimi", "kargo-taranmis.pdf", "kargo", 2, True),
+        ("TR çekim: 'izinler' ~ 'izin/izni'", "mazeret izinlerinde verilen günler", "izin-politikasi.md", "mazeret", 2, True),
+        ("EN çekim: 'backups retained' ~ 'backup/retain'", "retaining backups", "server-maintenance.pdf", "retained", 2, True),
+    ]
+    for label, query, filename, needle, worst, need_kw in cases:
+        hits = await search(client, query)
+        rank = rank_of(hits, filename, needle)
+        hit = hits[rank - 1] if rank else {}
+        ok = rank is not None and rank <= worst
+        if need_kw:
+            ok = ok and hit.get("keyword_rank") is not None
+        check(f"{label}: «{query}»", ok,
+              f"sıra={rank} vector_rank={hit.get('vector_rank')} keyword_rank={hit.get('keyword_rank')} "
+              f"score={hit.get('score', 0):.4f} ← {hit.get('filename')}")
+    hits = await search(client, "ERR-7Q42")
+    check("sonuç alanları: vector_rank, keyword_rank, score, page, document_id",
+          bool(hits) and all(k in hits[0] for k in ["vector_rank", "keyword_rank", "score", "page", "document_id", "content", "filename"])
+          and hits[0]["vector_rank"] is not None and hits[0]["keyword_rank"] is not None and hits[0]["page"] == 2,
+          f"ilk sonuç: sayfa={hits[0]['page'] if hits else None}")
+    for query in ["ve ile bir bu", "the and of", "?!... ---", "a:b & c | !d (e) 'f' \\"]:
+        r = await client.post("/api/search", json={"query": query})
+        body = r.json() if r.status_code == 200 else []
+        check(f"durak kelime / özel karakter sorgusu hata vermiyor: «{query}»", r.status_code == 200,
+              f"HTTP {r.status_code}, {len(body)} sonuç, keyword_rank dolu olan={sum(1 for h in body if h['keyword_rank'])}")
+    r = await client.post("/api/search", json={"query": ""})
+    check("boş sorgu 422", r.status_code == 422, f"HTTP {r.status_code}")
+
+    section("5) Sohbet")
+    c1 = await chat(client, "İade talebi nasıl oluşturulur?")
+    show_chat("soru 1", c1)
+    conversation_id = c1["conversation_id"]
+    check("NDJSON sırası meta, sources, token..., done",
+          c1["types"] == ["meta", "sources", "token", "done"] and "ndjson" in c1["content_type"],
+          f"{c1['types']} content-type={c1['content_type']}")
+    check("cevap belgeye dayanıyor (RMA-4471 / Siparişlerim)",
+          "RMA-4471" in c1["answer"] or "Siparişlerim" in c1["answer"])
+    cited = [int(n) for n in re.findall(r"\[(\d+)\]", c1["answer"])]
+    cited_files = {s["filename"] for s in c1["sources"] if s["n"] in cited}
+    check("cevap [n] biçiminde kaynak gösteriyor ve kaynak doğru belge",
+          bool(cited) and "iade-proseduru.docx" in cited_files, f"atıflar={sorted(set(cited))} dosyalar={sorted(cited_files)}")
+
+    c2 = await chat(client, "peki o ne kadar sürüyor?", conversation_id)
+    show_chat("takip sorusu", c2)
+    check("takip sorusu aynı sohbette", c2["conversation_id"] == conversation_id)
+    check("takip sorusu bağımsız sorguya çevrildi (iade geçiyor)", "iade" in (c2["query"] or "").lower(), c2["query"] or "")
+    check("takip sorusunda doğru bağlam ilk 2 kaynakta", rank_of(c2["sources"], "iade-proseduru.docx") in (1, 2),
+          f"kaynaklar={[s['filename'] for s in c2['sources']]}")
+    check("takip cevabı '14 gün' içeriyor", bool(re.search(r"\b14\b", c2["answer"])))
+
+    c3 = await chat(client, "Şirketin genel müdürünün adı nedir ve hangi üniversiteden mezun olmuştur?")
+    show_chat("belgede olmayan soru", c3)
+    unknown = re.search(r"bulunm[ıa]|yer alm[ıa]|bilgi yok|bilmiyorum|mevcut değil|belirtilm|içermiyor", c3["answer"], re.I)
+    check("belgede olmayan soruda model bilmediğini söylüyor", bool(unknown) and c3["error"] is None)
+
+    c4 = await chat(client, "What should I do when I see ERR-7Q42?")
+    show_chat("İngilizce soru", c4)
+    check("İngilizce soru: resync_standby.sh ve atıf", "resync_standby" in c4["answer"] and bool(re.search(r"\[\d+\]", c4["answer"])))
+
+    conv = (await client.get(f"/api/conversations/{conversation_id}")).json()
+    roles = [m["role"] for m in conv.get("messages", [])]
+    check("mesajlar geri okunuyor (user, assistant, user, assistant)",
+          roles == ["user", "assistant", "user", "assistant"]
+          and conv["messages"][1]["content"] == c1["answer"] and len(conv["messages"][1]["sources"]) == len(c1["sources"]),
+          f"roller={roles} başlık={conv.get('title')!r}")
+    listed = [c["id"] for c in (await client.get("/api/conversations")).json()]
+    check("sohbet listede", conversation_id in listed)
+    r = await client.post("/api/chat", json={"message": "x", "conversation_id": "00000000-0000-0000-0000-000000000000"})
+    check("olmayan sohbet 404", r.status_code == 404, f"HTTP {r.status_code}")
+
+    section("6) Silme")
+    doc_id = ids["server-maintenance.pdf"]
+    before = await db_count("SELECT count(*) FROM chunks WHERE document_id = %s", (doc_id,))
+    r = await client.delete(f"/api/documents/{doc_id}")
+    after = await db_count("SELECT count(*) FROM chunks WHERE document_id = %s", (doc_id,))
+    hits = await search(client, "ERR-7Q42", 50)
+    check("belge silinince parçaları da siliniyor", r.status_code == 204 and before > 0 and after == 0
+          and rank_of(hits, "server-maintenance.pdf") is None, f"HTTP {r.status_code}, parça {before} → {after}")
+    r = await client.delete(f"/api/documents/{doc_id}")
+    check("silinmiş belgeyi tekrar silmek 404", r.status_code == 404, f"HTTP {r.status_code}")
+
+    for extra in (c3, c4):
+        cid = extra["conversation_id"]
+        before = await db_count("SELECT count(*) FROM messages WHERE conversation_id = %s", (cid,))
+        r = await client.delete(f"/api/conversations/{cid}")
+        after = await db_count("SELECT count(*) FROM messages WHERE conversation_id = %s", (cid,))
+        gone = (await client.get(f"/api/conversations/{cid}")).status_code
+        check("sohbet silinince mesajları da siliniyor", r.status_code == 204 and before == 2 and after == 0 and gone == 404,
+              f"HTTP {r.status_code}, mesaj {before} → {after}, GET sonrası {gone}")
+
+    # 7. madde için geride bırakılanlar
+    remaining = {n: i for n, i in ids.items() if n != "server-maintenance.pdf"}
+    chunks = await db_count("SELECT count(*) FROM chunks WHERE document_id = ANY(%s::uuid[])", (list(remaining.values()),))
+    STATE.write_text(json.dumps({"documents": remaining, "conversation_id": conversation_id, "chunks": chunks,
+                                 "messages": len(roles)}), encoding="utf-8")
+
+
+async def persist_phase(client: httpx.AsyncClient) -> None:
+    section("7) Yeniden başlatma sonrası kalıcılık")
+    state = json.loads(STATE.read_text(encoding="utf-8"))
+    docs = {d["id"]: d for d in (await client.get("/api/documents")).json()}
+    alive = [docs.get(i, {}).get("status") for i in state["documents"].values()]
+    check("belgeler duruyor ve ready", all(s == "ready" for s in alive), f"{len(alive)} belge: {alive}")
+    chunks = await db_count("SELECT count(*) FROM chunks WHERE document_id = ANY(%s::uuid[])", (list(state["documents"].values()),))
+    check("parçalar duruyor", chunks == state["chunks"] > 0, f"{state['chunks']} → {chunks}")
+    hits = await search(client, "RMA-4471")
+    check("arama yeniden başlatma sonrası çalışıyor", rank_of(hits, "iade-proseduru.docx", "RMA-4471") == 1)
+    conv = await client.get(f"/api/conversations/{state['conversation_id']}")
+    count = len(conv.json().get("messages", [])) if conv.status_code == 200 else 0
+    check("sohbet ve mesajları duruyor", count == state["messages"], f"{state['messages']} → {count} mesaj")
+    uploads = await db_count("SELECT count(*) FROM documents WHERE id = ANY(%s::uuid[])", (list(state["documents"].values()),))
+    stored = [Path("/data/uploads") / f"{i}{Path(n).suffix}" for n, i in state["documents"].items()]
+    if Path("/data/uploads").exists():
+        check("yüklenen dosyalar diskte duruyor", all(p.exists() for p in stored) and uploads == len(stored))
+
+    section("Temizlik")
+    for doc_id in state["documents"].values():
+        await client.delete(f"/api/documents/{doc_id}")
+    await client.delete(f"/api/conversations/{state['conversation_id']}")
+    check("test dosyaları diskten de silindi", not any(p.exists() for p in stored))
+    STATE.unlink(missing_ok=True)
+
+
+async def run() -> int:
+    phase = sys.argv[1] if len(sys.argv) > 1 else "main"
+    async with httpx.AsyncClient(base_url=API, timeout=httpx.Timeout(600, connect=10)) as client:
+        await (main_phase if phase == "main" else persist_phase)(client)
+    failed = [name for name, ok, _ in results if not ok]
+    print(f"\n{len(results) - len(failed)}/{len(results)} kontrol geçti" + (f"; KALANLAR: {failed}" if failed else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.exit(asyncio.run(run()))

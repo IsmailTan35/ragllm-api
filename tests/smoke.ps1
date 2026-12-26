@@ -1,0 +1,62 @@
+# Backend smoke testi (uctan uca). Proje kokunden ya da herhangi bir yerden calistirilabilir:
+#     powershell -ExecutionPolicy Bypass -File backend\tests\smoke.ps1
+# Gerekenler: postgres, ollama ve backend servisleri calisiyor olmali
+#     docker compose up -d --build postgres ollama ollama-pull backend
+# Host'ta Python gerekmez; testler backend imajinin icinde, compose aginda calisir.
+# Not: bu dosya PowerShell 5.1 uyumlulugu icin bilerek ASCII tutuldu.
+
+$ErrorActionPreference = "Stop"
+$root = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
+Set-Location $root
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$failed = 0
+
+function Invoke-InBackendImage([string[]]$PyArgs) {
+    # Yeni bir gecici konteyner: calisan backend'e dokunmaz, tests klasorunu baglar.
+    docker compose run --rm --no-deps -T -e PYTHONWARNINGS=ignore -v "${root}\backend\tests:/tests" -v "ragllm_uploads:/data/uploads:ro" backend python @PyArgs
+    return $LASTEXITCODE
+}
+
+function Wait-Health {
+    for ($i = 0; $i -lt 60; $i++) {
+        $json = curl.exe -s --max-time 5 http://localhost:8000/api/health
+        if ($LASTEXITCODE -eq 0 -and $json -match '"embed_ready":true' -and $json -match '"llm_ready":true') { return $json }
+        Start-Sleep -Seconds 2
+    }
+    throw "Backend 120 saniyede saglikli hale gelmedi: $json"
+}
+
+Write-Host "== 1) Servisler"
+docker compose ps -a --format "table {{.Service}}\t{{.State}}\t{{.Status}}"
+$pull = docker compose ps -a --format "{{.Service}} {{.State}} {{.ExitCode}}" | Select-String "^ollama-pull "
+Write-Host "ollama-pull: $pull"
+if ("$pull" -notmatch "exited 0") { Write-Host "  [KALDI] ollama-pull 0 koduyla cikmamis"; $failed++ } else { Write-Host "  [GECTI] ollama-pull 0 koduyla cikmis" }
+docker compose exec -T ollama ollama list
+Write-Host (Wait-Health)
+
+if (-not (Test-Path "$root\backend\tests\fixtures\kargo-taranmis.pdf")) {
+    Write-Host "== Test dosyalari uretiliyor"
+    if ((Invoke-InBackendImage @("/tests/make_fixtures.py")) -ne 0) { throw "Fixture uretimi basarisiz" }
+}
+
+Write-Host "`n== 3-6) API testleri"
+if ((Invoke-InBackendImage @("/tests/smoke.py", "main")) -ne 0) { $failed++ }
+
+Write-Host "`n== 2) GPU / VRAM (modeller yuklu iken)"
+docker compose exec -T ollama ollama ps
+nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv
+$ps = docker compose exec -T ollama ollama ps | Out-String
+if ($ps -match "100% GPU") { Write-Host "  [GECTI] modeller tamamen GPU'da" } else { Write-Host "  [KALDI] modeller tamamen GPU'da degil"; $failed++ }
+
+Write-Host "`n== 7) Backend yeniden baslatiliyor"
+docker compose restart backend | Out-Null
+Write-Host (Wait-Health)
+if (Test-Path "$root\backend\tests\.smoke-state.json") {
+    if ((Invoke-InBackendImage @("/tests/smoke.py", "persist")) -ne 0) { $failed++ }
+} else {
+    Write-Host "  [KALDI] onceki asama durum dosyasi birakmadi"; $failed++
+}
+
+Write-Host ""
+if ($failed) { Write-Host "SMOKE: KALDI ($failed asama)"; exit 1 }
+Write-Host "SMOKE: GECTI"
