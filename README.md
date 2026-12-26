@@ -302,7 +302,7 @@ Bu süreler etkileşimli kullanımdakinden yüksektir: çalıştırma sırasınd
 
 ### Arama deneyleri
 
-Kaynak: [docs/retrieval-experiments.md](docs/retrieval-experiments.md). Bu ölçümler `scripts/bench_retrieval.py` ile alındı. Betik her soruda yalnızca tek beklenen belgeye bakar; yukarıdaki taban çizgisi ise çok belgeli sorularda beklenen belgelerin hepsini sayar. İki ölçüm ayrı zamanlarda alındı ve farkın tamamı ayrıştırılmadı. İki belgedeki sayılar (aşağıda hibrit 44/52, yukarıda 50/52) birbiriyle karşılaştırılamaz; her tablo kendi içinde okunmalıdır.
+Kaynak: [docs/retrieval-experiments.md](docs/retrieval-experiments.md). Bu ölçümler `scripts/bench_retrieval.py` ile alındı. Bu tablo betiğin eski sayımıyla alındı: çok belgeli sorularda yalnızca tek beklenen belge sayılıyordu, bu yüzden hibrit burada 44/52, taban çizgisinde 50/52 görünür. Betik sonradan düzeltildi ve aynı yapılandırma yeni sayımla 50/52 verdi; aşağıdaki satırlar yeniden ölçülmedi. Yapılandırmalar arası farklar geçerlidir, mutlak sayılar taban çizgisiyle karşılaştırılmamalıdır.
 
 | Yapılandırma (52 soru, K=6) | İsabet@1 | MRR | Ek gecikme (p50) |
 |---|---|---|---|

@@ -126,9 +126,14 @@ def percentile(values: list[float], p: float) -> float | None:
     return ordered[max(0, math.ceil(p / 100 * len(ordered)) - 1)]
 
 
+def expected_files(case: dict) -> set[str]:
+    """Sorunun beklenen belgeleri; `scripts.eval` ile aynı sayım (çok belgeli soruda herhangi biri isabettir)."""
+    return {case["expected_file"], *(case.get("expected_files") or [])}
+
+
 def first_rank(hits: list[dict], case: dict) -> int | None:
     for i, hit in enumerate(hits, start=1):
-        if hit["filename"] == case["expected_file"] and case.get("expected_page") in (None, hit["page"]):
+        if hit["filename"] in expected_files(case) and case.get("expected_page") in (None, hit["page"]):
             return i
     return None
 
@@ -192,7 +197,7 @@ async def eval_document_ids(cases: list[dict]) -> list | None:
 
     Aynı adla birden çok belge varsa en eskisi alınır. Başka belge yoksa None (filtre yok) döner.
     """
-    names = sorted({case["expected_file"] for case in cases})
+    names = sorted({name for case in cases for name in expected_files(case)})
     rows = await db.fetch_all(
         "SELECT DISTINCT ON (filename) id, filename FROM documents WHERE filename = ANY(%s) AND status = 'ready' "
         "ORDER BY filename, created_at",

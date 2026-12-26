@@ -7,6 +7,7 @@ Bu belge arama hattına eklenen her özelliğin ölçülmüş önce/sonra sonucu
 - **Küme:** `eval/docs` (10 belge, 30 parça; 5 Türkçe, 5 İngilizce). İki soru kümesi kullanıldı:
   - **A (30 soru):** dalga 0'ın özgün soruları (`git show HEAD:eval/questions.jsonl`). Ayarlar bu kümede seçildi.
   - **B (22 soru):** değerlendirme çalışanının dalga 1'de eklediği, `expected_file` taşıyan sorular (`eval/questions.jsonl` içinde 31. satırdan sonrası; çok parçalı ve karşılaştırmalı sorular ağırlıkta). Ayar seçiminde **kullanılmadı**; seçilen ayarın başka sorulara taşınıp taşınmadığını görmek için ayrı tutuldu. "52 soru" yazan tablolar A + B'dir.
+- **Sayım notu (26 Aralık 2026):** Bölüm 1–5'teki tablolar betiğin eski sayımıyla alındı: çok belgeli sorularda yalnızca `expected_file` sayılıyordu, bu yüzden isabetler `scripts/eval.py` taban çizgisinden 6 soru kadar düşük görünür (hibrit 44/52, yeni sayımla 50/52). Betik düzeltildi; yalnızca bölüm 6'daki depo tablosu yeni sayımla yeniden ölçüldü. Bölüm 1–5'teki yapılandırmalar arası **farklar** geçerlidir, mutlak sayılar taban çizgisiyle karşılaştırılmamalıdır.
 - **Ölçütler:** İsabet@K (doğru belge ilk K parçada), MRR (K=6). Ölçüm belge düzeyindedir. B kümesindeki bazı sorular iki belgeye birden dayanır ama tek `expected_file` taşır; bu sorularda "2. sıra" çoğu zaman öteki doğru belgenin 1. sırada olması demektir.
 - **Donanım:** RTX 4070 Ti 12 GB, `bge-m3` (embedding), `gemma3:4b` (sorgu genişletme), `BAAI/bge-reranker-v2-m3` (reranker, GPU, float16).
 - **Gürültü:** Bir soru A'da 3,3, 52 soruda 1,9 puandır. Ölçümler sırasında aynı GPU ve veritabanını üç çalışan daha kullanıyordu; gecikmeler ±%30 oynayabilir. 1 soruluk farklar sonuç değil, yön göstergesidir.
@@ -196,20 +197,21 @@ Doğrulananlar (8011'deki geliştirme örneği):
 
 ### Ölçüm: iki depo, 52 soru (26 Aralık 2026, lead)
 
-Komut: `bench_retrieval --preset stores --preset ef --repeat 3`. Ham çıktı: [evaluation-runs/bench-stores-hnsw.txt](evaluation-runs/bench-stores-hnsw.txt). Tek çalıştırma; bu betik çok belgeli sorularda tek belgeye baktığı için isabet sayıları `scripts/eval.py` ile karşılaştırılamaz.
+Komut: `bench_retrieval --preset stores --preset ef --repeat 3`. İlk ölçümün ham çıktısı (eski sayım, Qdrant düzeltmesinden önce): [evaluation-runs/bench-stores-hnsw.txt](evaluation-runs/bench-stores-hnsw.txt).
 
-| Yapılandırma | İsabet@1 | İsabet@3 | MRR | Arama p50 / p95 (ms) | Toplam p50 / p95 (ms) |
-|---|---|---|---|---|---|
-| pgvector / vector | 43/52 | 52/52 | 0,913 | 1,9 / 3,0 | 14,2 / 31,3 |
-| qdrant / vector | 43/52 | 52/52 | 0,913 | 45,5 / 49,9 | 60,5 / 80,4 |
-| pgvector / hybrid | 44/52 | 52/52 | 0,920 | 2,5 / 4,1 | 17,0 / 30,1 |
-| qdrant / hybrid (uygulama tarafında RRF) | 44/52 | 52/52 | 0,920 | 45,7 / 49,5 | 64,2 / 83,7 |
-| qdrant / hybrid (Qdrant'ın kendi hibriti) | 40/52 | 50/52 | 0,861 | 47,3 / 50,6 | 64,5 / 82,3 |
+Aşağıdaki tablo iki düzeltmeden sonraki ölçümdür: betik artık çok belgeli sorularda beklenen belgelerin hepsini sayıyor (`scripts/eval.py` ile aynı sayım) ve Qdrant istemcisi sıkıştırma istemiyor. İsabetler tek çalıştırmadan, süreler `--repeat 3` ölçümünden.
 
-- **İsabet aynı:** iki depo aynı embedding ve aynı uzaklık ölçüsüyle aynı sıralamayı veriyor (beklenti doğrulandı).
-- **Qdrant'ın kendi hibriti daha kötü** (40/52'ye karşı 44/52): sunucudaki RRF ağırlıksız; uygulama tarafındaki ağırlıklı RRF'in (anahtar kelime 0,3) kazancı orada yok.
-- **Qdrant yaklaşık 45 ms daha yavaştı; nedeni bulundu ve giderildi.** Qdrant sıkıştırılmış (gzip) cevabı iki parçada yazıyor; istemci ikinci parçayı beklerken TCP gecikmeli onay (delayed ACK) devreye giriyor ve her istek yaklaşık 40 ms bekliyordu. Sunucunun kendi süresi 0,6 ms idi; 5 sonuçluk (tek parçaya sığan) istek 2 ms, 30 sonuçluk istek 44 ms sürüyordu. İstemci artık sıkıştırma istemiyor (`accept-encoding: identity`). Düzeltmeden sonra aynı ölçüm (arama p50 / p95): pgvector 2,5 / 3,5 ms, Qdrant 3,7 / 5,3 ms; hibritte 3,0 / 5,2 ve 4,3 / 6,1 ms. Yukarıdaki tablo düzeltmeden öncesini gösterir.
-- Qdrant'ın kendi hibriti iki ölçümde 40/52 ve 38/52 verdi; bu ölçüm tekrarlar arasında 2 soru oynuyor.
+| Yapılandırma | İsabet@1 | İsabet@3 | MRR | Arama p50 / p95 (ms) |
+|---|---|---|---|---|
+| pgvector / vector | 49/52 | 52/52 | 0,971 | 2,5 / 3,5 |
+| qdrant / vector | 49/52 | 52/52 | 0,971 | 3,7 / 5,3 |
+| pgvector / hybrid | 50/52 | 52/52 | 0,981 | 3,0 / 5,2 |
+| qdrant / hybrid (uygulama tarafında RRF) | 50/52 | 52/52 | 0,981 | 4,3 / 6,1 |
+| qdrant / hybrid (Qdrant'ın kendi hibriti) | 43/52 | 51/52 | 0,901 | 5,7 / 8,0 |
+
+- **İsabet aynı:** iki depo aynı embedding ve aynı uzaklık ölçüsüyle aynı sıralamayı veriyor (beklenti doğrulandı). Sayılar `scripts/eval.py` taban çizgisiyle de aynı (hibrit 50/52, vektör 49/52).
+- **Qdrant'ın kendi hibriti daha kötü** (43/52'ye karşı 50/52): sunucudaki RRF ağırlıksız; uygulama tarafındaki ağırlıklı RRF'in (anahtar kelime 0,3) kazancı orada yok.
+- **Qdrant ilk ölçümde yaklaşık 45 ms daha yavaştı; nedeni bulundu ve giderildi.** Qdrant sıkıştırılmış (gzip) cevabı iki parçada yazıyor; istemci ikinci parçayı beklerken TCP gecikmeli onay (delayed ACK) devreye giriyor ve her istek yaklaşık 40 ms bekliyordu. Sunucunun kendi süresi 0,6 ms idi; 5 sonuçluk (tek parçaya sığan) istek 2 ms, 30 sonuçluk istek 44 ms sürüyordu. İstemci artık sıkıştırma istemiyor (`accept-encoding: identity`); arama p50 45,5 ms'den 3,7 ms'ye indi.
 - `ef_search` 10 / 40 / 200 hiçbir sonucu değiştirmedi: 30 parçada iki depo da fiilen tam tarama yapıyor.
 
 ### Ölçüm: HNSW parametreleri, 10.000 sentetik vektör
