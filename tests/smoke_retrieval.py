@@ -222,7 +222,8 @@ async def run_checks(client: httpx.AsyncClient, documents: dict[str, str], conve
     vector_ids = [h["id"] for h in await search(client, "sevkiyat sıcaklığı", mode="vector", document_ids=own)]
     zero_kw = await search(client, "sevkiyat sıcaklığı", mode="hybrid", keyword_weight=0, document_ids=own)
     check("keyword_weight=0: sıra vektörle aynı", [h["id"] for h in zero_kw] == vector_ids)
-    old = await search(client, CODE, rrf_k=60, vector_weight=1, keyword_weight=1, document_ids=own)
+    # CODE kısa bir kod sorgusudur; dalga 0 formülünü görmek için kod artışı kapatılır.
+    old = await search(client, CODE, rrf_k=60, vector_weight=1, keyword_weight=1, code_boost=False, document_ids=own)
     check("rrf_k=60, 1:1: puan dalga 0 formülüyle aynı", bool(old) and old[0]["vector_rank"] and old[0]["keyword_rank"]
           and abs(old[0]["score"] - (1 / (60 + old[0]["vector_rank"]) + 1 / (60 + old[0]["keyword_rank"]))) < 1e-9)
     hits = await search(client, f"{CODE} formu", mode="keyword", keyword_ranker="bm25", document_ids=own)

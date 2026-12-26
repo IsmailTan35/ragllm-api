@@ -23,6 +23,10 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:${OLLAMA_PORT:-11434}:11434"
+    environment:
+      # llama-server istem önbelleğini ana bellekte tutar (varsayılan sınır 8 GiB). Yoğun kullanımda konteyner
+      # 10 GiB belleğe çıkıp Docker sanal makinesini bellek yetersizliğine sokuyordu; sınır burada düşürülür.
+      LLAMA_ARG_CACHE_RAM: "${OLLAMA_CACHE_RAM_MB:-512}"
     volumes:
       - ollama:/root/.ollama
     deploy:
