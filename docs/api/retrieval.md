@@ -27,6 +27,7 @@ Aynı arama seçenekleri sohbette de geçerlidir: `POST /api/chat` gövdesindeki
 | `keyword_weight` | 0–10 | 0.3 | Hibrit birleştirmede anahtar kelime listesinin ağırlığı. 0: sıra yalnızca vektöre göre. |
 | `rrf_k` | 1–1000 | 2 | RRF sabiti. Parçanın puanı = Σ `ağırlık / (rrf_k + listedeki sıra)`. Küçük değer ilk sıraları öne çıkarır. |
 | `keyword_ranker` | `ts_rank_cd` \| `bm25` | `ts_rank_cd` | Anahtar kelime adaylarının sıralama formülü. `bm25` nadir terimlere daha çok ağırlık verir. |
+| `code_boost` | bool | `true` | `mode=hybrid` iken, en çok 3 kelimelik ve kod benzeri bir kelime (harf + rakam; `RMA-4471`, `MK-XR2040-G`) içeren sorguda anahtar kelime listesinin ağırlığını `max(keyword_weight, 1,5 × vector_weight)` yapar; birebir kod eşleşmesi vektör benzerliğinin önüne geçer. Devreye girdiğinde izde `code_boost: true` görünür. |
 | `rerank` | bool | `RERANK` ayarı (`false`) | Aramanın ilk adaylarını cross-encoder ile yeniden sıralar. Servis kapalıysa atlanır. |
 | `rerank_candidates` | 1–200 | 20 | Reranker'a verilen aday sayısı. `top_k`'dan küçükse `top_k` kullanılır. |
 | `query_expansion` | `none` \| `multi_query` \| `hyde` | `none` | Aramadan önce LLM ile sorgu üretme (aşağıya bakın). |
