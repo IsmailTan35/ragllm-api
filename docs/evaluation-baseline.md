@@ -6,6 +6,7 @@ Ortam: 10 belge, 30 parça (`CHUNK_SIZE=1200`), embedding `bge-m3`, cevap ve hak
 
 ## Özet
 
+- **Hakemin doğruluk kararı insan etiketiyle %96 uyumlu, sadakat kararı güvenilmez** (kappa 0,40); ayrıntı aşağıda.
 - **Arama güçlü, darboğaz cevap modeli.** Doğru belge 52 sorunun 52'sinde ilk 3 parçada; cevap ise cevaplanabilir 52 sorunun 39'unda doğru (%75).
 - Bağlam cevabı içerdiği halde cevabın yanlış olduğu soru: **10 / 49**.
 - Atıflar zayıf: cevapların %88'i kaynak gösteriyor ama atıf yalnızca %58'inde doğru parçayı işaret ediyor.
@@ -117,11 +118,35 @@ Bir soru birden çok etiket alabilir. Örnekler:
 
 Bu sayılar etkileşimli kullanımdaki sürelerden belirgin biçimde yüksek: çalıştırma sırasında cevap ve hakem aynı modeli sırayla kullandı ve ekran kartı başka uygulamalarla paylaşımlıydı. Etkileşimli kullanımda sıcak modelde ilk token 0,3–0,5 sn ölçülmüştü (dalga 0 smoke testi).
 
+## Hakem güvenilirliği
+
+`eval/judge-calibration.jsonl`: 71 örnek. 59'u yukarıdaki taban çalıştırmasının gerçek cevapları, 12'si doğru bir cevaptaki sayının bilerek değiştirildiği bozulmuş cevaplar. Ham çıktı: [evaluation-runs/judge-check.txt](evaluation-runs/judge-check.txt). Hakem modeli `gemma3:4b`, tek çalıştırma.
+
+| Karar | Uyum | Cohen kappa | Örnek |
+|---|---|---|---|
+| Doğruluk (doğru / doğru değil) | %96 | 0,92 | 71 |
+| Doğruluk (4 sınıf) | %94 | 0,91 | 71 |
+| Bağlama sadakat (sadık / sadık değil) | %71 | 0,40 | 41 |
+
+Okuma:
+
+- **Doğruluk kararı kullanılabilir.** 71 örnekte 3 uyuşmazlık: hakem doğru bir cevabı "kaynak işareti içeriyor" diye yanlış saydı, doğru cevaba eklenen fazladan (ve doğru) bir ayrıntıyı hata saydı, yalnızca sorudaki kodu tekrar eden bir cevabı doğru saydı.
+- **Sadakat kararı güvenilir değil** (kappa 0,40). İki ayrı hata türü var:
+  - Sayısı değiştirilmiş ya da yanlış ürüne atfedilmiş cevaplara "bağlamla destekleniyor" dedi (16 örneğin 5'i; ör. garanti 36 ay yerine 24 ay yazan cevap). Sayı hatalarını yakalamak için hakem yerine kurala dayalı sayı denetimi kullanılmalı.
+  - Yalnızca "belgelerde bulunmuyor" diyen cevapların 7'sine, cevapta olmayan iddialar uydurarak "sadık değil" dedi. Değerlendirme çalıştırmasında salt çekimser cevaplar hakeme sorulmadan sadık sayılıyor; bu sınama o kuralı atladığı için hata burada görünüyor.
+- Sonuç: taban çizgisindeki "Hakem: bağlama sadık %90" satırı **güvenilmez**; "Kural: cevaptaki tüm sayılar bağlamda var" satırı hakemden bağımsızdır.
+
+Etiketlerin sınırı:
+
+- Etiketleri bir insan değil, projeyi yürüten model (lead) verdi; her cevap referans cevapla karşılaştırılarak okundu.
+- Doğruluk etiketleri verilirken hakemin o cevaba verdiği karar da görünüyordu; bu, uyumu olduğundan yüksek gösterebilir.
+- "Sadık" etiketlerinde bağlamın tamamı okunmadı: cevabın referansla aynı bilgiyi verdiği ve cevaptaki sayıların bağlamda geçtiği (betikle) denetlendi.
+- Dosya `scripts/make_judge_calibration.js` ile üretildi (etiketler betiğin içindedir).
+
 ## Ölçülmeyenler
 
 | Başlık | Durum |
 |---|---|
-| Hakem güvenilirliği (elle etiketli örneklerle uyum oranı) | ölçülmedi; `eval/judge-calibration.jsonl` henüz yok. Hakem kararları (doğruluk %73, sadakat %90) bu yüzden **doğrulanmamış** sayılardır; kurala dayalı sütunlar hakemden bağımsızdır |
 | Reranker, sorgu genişletme ve `top_k` değişikliğinin **cevap** doğruluğuna etkisi | ölçülmedi (yalnızca arama metrikleri var) |
 | Aynı yapılandırmanın tekrarlı çalıştırmalardaki dağılımı | ölçülmedi |
 | Daha büyük bir cevap modeliyle karşılaştırma | ölçülmedi |

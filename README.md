@@ -230,7 +230,7 @@ Her sohbet isteği `traces` tablosuna bir kayıt bırakır (`app/rag/tracing.py`
 `eval/docs/` içinde 10 örnek belge, `eval/questions.jsonl` içinde 60 soru vardır. İlk 30 soru projenin ilk sürümünden kalır (belgelerde "dalga 0"); kalanı sonradan eklenen çok parçalı, çok belgeli ve cevabı belgelerde olmayan sorulardır. Her sorunun referans cevabı ve türü kayıtlıdır. İki şey ölçülür:
 
 - **Arama:** İsabet@1/@3/@K, MRR, nDCG, çok belgeli sorularda recall, parça düzeyinde "cevabı içeren parça geldi mi", aşama süreleri (p50/p95); hepsi soru türüne göre kırılımla.
-- **Cevap kalitesi:** referans cevaba göre doğruluk, bağlama sadakat, `[n]` atıflarının doğruluğu, cevapsız sorularda çekimser kalma, cevap dili. Sayılar ve kodlar kurala dayalı kontrol edilir; gerisi için yerel bir LLM hakemi kullanılır. Hakemin güvenilirliği henüz ölçülmedi.
+- **Cevap kalitesi:** referans cevaba göre doğruluk, bağlama sadakat, `[n]` atıflarının doğruluğu, cevapsız sorularda çekimser kalma, cevap dili. Sayılar ve kodlar kurala dayalı kontrol edilir; gerisi için yerel bir LLM hakemi kullanılır. Hakem 71 etiketli örnekle sınandı: doğruluk kararında uyum %96 (kappa 0,92), sadakat kararında %71 (kappa 0,40); yani sadakat kararına güvenilmemeli ([ayrıntı](docs/evaluation-baseline.md#hakem-güvenilirliği)).
 
 Kayıtlı çalıştırmalar, iki çalıştırmanın karşılaştırması ve deney matrisi API üzerinden de kullanılır (`/api/evaluation`); arayüzde ayrı bir sayfası vardır.
 

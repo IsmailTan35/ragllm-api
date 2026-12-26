@@ -4,7 +4,7 @@ Bu klasör, hattın iki şeyini ölçmek için küçük bir sınama kümesi içe
 
 - `docs/`: hayali "Mavikuyu Teknoloji" şirketine ait 10 belge (5 Türkçe, 5 İngilizce).
 - `questions.jsonl`: 60 soru. İlk 30 satır dalga 0'ın sorularıdır (metinleri, beklenen belgeleri ve sıraları aynıdır; taban çizgisiyle karşılaştırma için).
-- `judge-calibration.jsonl`: LLM hakemini sınamak için elle etiketlenmiş cevaplar. **Henüz oluşturulmadı**; hakem uyum oranı ölçülmedi.
+- `judge-calibration.jsonl`: LLM hakemini sınamak için elle etiketlenmiş cevaplar. 71 örnek; ölçülen uyum için bkz. taban çizgisi belgesi.
 
 Ölçüm mantığı `app/evaluation/` altındadır; komut satırı `scripts/eval.py`, API `app/routers/evaluation.py` ([docs/api/evaluation.md](../docs/api/evaluation.md)). Ölçülmüş taban çizgisi: [docs/evaluation-baseline.md](../docs/evaluation-baseline.md).
 

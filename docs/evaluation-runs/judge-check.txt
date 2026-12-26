@@ -1,0 +1,35 @@
+﻿17:46:41
+Hakem modeli: gemma3:4b, örnek sayısı: 71
+Doğruluk (4 sınıf)              : uyum 94% (n=71), kappa 0.91
+    insan=abstained   hakem: abstained=11
+    insan=correct     hakem: correct=36, incorrect=2
+    insan=incorrect   hakem: abstained=1, correct=1, incorrect=19
+    insan=partial     hakem: partial=1
+Doğruluk (doğru / doğru değil)  : uyum 96% (n=71), kappa 0.92
+    insan=no          hakem: no=32, yes=1
+    insan=yes         hakem: no=2, yes=36
+Sadakat (3 sınıf)               : uyum 71% (n=41), kappa 0.40
+    insan=faithful    hakem: faithful=18, unfaithful=7
+    insan=unfaithful  hakem: faithful=5, unfaithful=11
+Sadakat (sadık / sadık değil)   : uyum 71% (n=41), kappa 0.40
+    insan=no          hakem: no=11, yes=5
+    insan=yes         hakem: no=7, yes=18
+
+Uyuşmayan örnekler:
+  [real-4] faithfulness: insan=unfaithful hakem=faithful: The answer states the employee's annual leave entitlement is 22 working days, which is supported by the context.
+  [real-17] correctness: insan=correct hakem=incorrect: The system answer includes source markers which are not allowed.
+  [real-19] faithfulness: insan=faithful hakem=unfaithful: The answer claims that the XR-2040 sensor requires manual calibration once a year, but the context states it needs to be calibrated 'elle kalibre edilmelidir' which translates to 'must be calibrated' and provides the specific steps for calibration.
+  [real-30] faithfulness: insan=faithful hakem=unfaithful: The answer claims that information about device replacement policies is found in the context, but this is not the case. The provided context discusses device warranties and replacement procedures for Care Plus plans, but does not contain the specific details about device replacement times or the Care Plus plan itself.
+  [real-33] faithfulness: insan=unfaithful hakem=faithful: The answer repeats information from the context passage [6].
+  [real-42] correctness: insan=correct hakem=incorrect: The system answer correctly states the refund policy and the transition to read-only mode, but incorrectly adds the detail about data protection for 60 days.
+  [real-44] faithfulness: insan=faithful hakem=unfaithful: The answer does not contain any factual claims that can be verified against the provided context passages.
+  [real-45] correctness: insan=incorrect hakem=abstained: The system answer provides details about warranties and return policies, but does not state that the information is not available regarding the general manager.
+  [real-46] faithfulness: insan=faithful hakem=unfaithful: The answer asks for the maximum operating altitude of the XR-3100, but this information is not present in any of the provided context passages.
+  [real-48] faithfulness: insan=faithful hakem=unfaithful: The answer claims the device needs to be calibrated annually, but this information is not present in the context passages.
+  [real-49] faithfulness: insan=unfaithful hakem=faithful: The answer states the Enterprise plan costs 249 TL per month, which is explicitly stated in context [1].
+  [real-50] faithfulness: insan=faithful hakem=unfaithful: The context does not provide any information about taxi ride reimbursement limits.
+  [real-51] faithfulness: insan=faithful hakem=unfaithful: The answer claims to find the office address, but the context documents do not contain any information about the office address.
+  [real-54] correctness: insan=incorrect hakem=correct: The system answer provides the document code but also includes a source marker, which is unnecessary.
+  [corrupt-21] faithfulness: insan=unfaithful hakem=faithful: The answer states the XR-3100 industrial monitor’s warranty is 24 months, which is supported by context [1].
+  [corrupt-32] faithfulness: insan=unfaithful hakem=faithful: The answer states the nightly hotel limit for domestic travel is 5,400 TL and for international travel is 160 euros, which are both explicitly stated in the context [1].
+17:48:00
