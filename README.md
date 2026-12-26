@@ -320,7 +320,6 @@ Kaynak: [docs/retrieval-experiments.md](docs/retrieval-experiments.md). Bu ölç
 
 ### Ölçülmeyenler
 
-- Hakemin güvenilirliği (elle etiketli örneklerle uyum oranı); `eval/judge-calibration.jsonl` henüz yok.
 - Reranker, sorgu genişletme, `top_k` ve parçalama stratejisinin **cevap** doğruluğuna etkisi (yalnızca arama metrikleri var).
 - Aynı yapılandırmanın tekrarlı çalıştırmalardaki dağılımı.
 - Daha büyük bir cevap modeliyle karşılaştırma.
