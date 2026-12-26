@@ -2,7 +2,8 @@
 
 Kurallar:
 - Dosya adı `NNNN_ad.sql` biçimindedir (dört rakam, küçük harf/rakam/alt çizgi). Numaralar alanlara
-  göre aralıklı verilir (0010 erişim, 0020 içe aktarma, 0030 değerlendirme, 0040 sohbet); aynı numarayı iki dosya kullanırsa uygulama açılmaz.
+  göre aralıklı verilir (0010 erişim, 0020 içe aktarma, 0030 değerlendirme, 0040 sohbet); aynı numarayı
+  iki dosya kullanırsa uygulama açılmaz.
 - `schema_migrations` tablosunda kaydı olmayan her dosya, numara sırasıyla ve kendi transaction'ında
   uygulanır. Bir dosya hata verirse yalnızca o geri alınır, açılış durur; öncekiler uygulanmış kalır.
 - Sıra "kayıtlı en büyük numaradan sonrakiler" değildir: 0020 uygulanmışken sonradan eklenen 0012 de
