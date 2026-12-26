@@ -548,6 +548,8 @@ Bu betiğin sonuç tablosu henüz alınmadı ([docs/retrieval-experiments.md](do
 
 Taban çizgisinde darboğaz cevap modelidir: bağlam doğru olduğu halde 10 soruda cevap yanlış ve atıf cevapların yalnızca %58'inde doğru parçayı gösteriyor. `--option model=gemma3:12b --answers` ile aynı ölçümü tekrarlayın (model önce indirilmiş olmalı). VRAM yetmezse Ollama modeli kısmen CPU'ya taşır ve süreler anlamını yitirir.
 
+Bu ölçüldü: aynı arama ile `bonsai-2:9b` 57/60 (%95), `qwen3:8b` 56/60 (%93), varsayılan `gemma3:4b` 45/60 (%75) doğru cevap verdi (tek çalıştırma; [ayrıntı](docs/evaluation-baseline.md#cevap-modeli-karşılaştırması)). Büyük modellerde kalan hatalar, cevabı içeren parçanın ilk 6'ya girmediği sorulardır.
+
 ## Yeni özellik ekleme
 
 Kural: **yeni dosya aç, ortak dosyaya en fazla bir satır ekle.**

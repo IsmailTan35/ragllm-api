@@ -7,6 +7,7 @@ Ortam: 10 belge, 30 parça (`CHUNK_SIZE=1200`), embedding `bge-m3`, cevap ve hak
 ## Özet
 
 - **Hakemin doğruluk kararı insan etiketiyle %96 uyumlu, sadakat kararı güvenilmez** (kappa 0,40); ayrıntı aşağıda.
+- **Daha büyük cevap modeliyle doğruluk %75'ten %93–95'e çıkıyor** (`bonsai-2:9b`, `qwen3:8b`; aynı arama, tek çalıştırma). Ayrıntı: "Cevap modeli karşılaştırması".
 - **Arama güçlü, darboğaz cevap modeli.** Doğru belge 52 sorunun 52'sinde ilk 3 parçada; cevap ise cevaplanabilir 52 sorunun 39'unda doğru (%75).
 - Bağlam cevabı içerdiği halde cevabın yanlış olduğu soru: **10 / 49**.
 - Atıflar zayıf: cevapların %88'i kaynak gösteriyor ama atıf yalnızca %58'inde doğru parçayı işaret ediyor.
@@ -118,6 +119,34 @@ Bir soru birden çok etiket alabilir. Örnekler:
 
 Bu sayılar etkileşimli kullanımdaki sürelerden belirgin biçimde yüksek: çalıştırma sırasında cevap ve hakem aynı modeli sırayla kullandı ve ekran kartı başka uygulamalarla paylaşımlıydı. Etkileşimli kullanımda sıcak modelde ilk token 0,3–0,5 sn ölçülmüştü (dalga 0 smoke testi).
 
+## Cevap modeli karşılaştırması
+
+Aynı 60 soru, aynı arama (hibrit varsayılan, `top_k=6`, kümenin belgeleriyle sınırlı), yalnızca cevap modeli değişti. Hakem üç çalıştırmada da `gemma3:4b`. Her model tek çalıştırma (26 Aralık 2026); kayıtlı çalıştırmalar: "taban: hibrit varsayilan", "model: bonsai-2:9b", "model: qwen3:8b".
+
+| Ölçüt | `gemma3:4b` (varsayılan) | `bonsai-2:9b` | `qwen3:8b` |
+|---|---|---|---|
+| Doğruluk, tüm sorular (kural + çekimserlik) | 45/60 (%75) | 57/60 (%95) | 56/60 (%93) |
+| Cevaplanabilir sorularda doğru | 39/52 | 49/52 | 48/52 |
+| Hakem: doğru | 38/52 | 48/52 | 45/52 |
+| Cevapsız soruda çekimser | 6/8 | 8/8 | 8/8 |
+| Yanlış çekimserlik | 6/52 | 3/52 | 3/52 |
+| Atıf doğru parçayı gösteriyor | 30/52 | 45/52 | 47/52 |
+| Bağlam doğru, cevap yanlış | 10/49 | 0/49 | 1/49 |
+| Modelin Ollama'daki boyutu | 3,4 GB | 3,2 GB | 5,2 GB |
+
+Okuma:
+
+- **Darboğaz cevap modeliydi; daha büyük model bunu kapatıyor.** Arama üç çalıştırmada aynı (İsabet@1 50/52). Küçük modelin bağlam doğruyken yanıldığı 10 sorunun tamamı `bonsai-2:9b` ile doğru: yanlış tablo satırı (2 yıllık izin 22 yerine 16 gün), konu dışı cevap (babalık ve taşınma izni), uydurulan fiyat (Kurumsal plan) düzeldi.
+- **Kalan hataların kaynağı arama.** İki büyük modelde de yanlış çekimser kalınan 3 soru, cevabı içeren parçanın ilk 6'ya girmediği 3 sorudur (mor ışık, XR-2040 boyutları, IP sınıfları). Model burada "belgelerde yok" diyerek doğru davranıyor; düzeltilecek yer `top_k` ya da parçalama.
+- İki büyük model arasındaki fark (57'ye 56) bu küme boyutunda anlamlı değildir.
+
+Sınırlar:
+
+- Tek çalıştırma; `temperature=0.2` ile tekrarlar arasında birkaç soru oynayabilir.
+- Hakem sayıları için bkz. aşağıdaki güvenilirlik bölümü; sadakat satırı bu yüzden tabloya alınmadı.
+- **Gecikme karşılaştırılmadı.** Taban çalıştırması ekran kartı başka bir projeyle paylaşılırken, diğer ikisi kart boşken alındı; kayıtlı süreler birbirine göre okunmamalıdır. `qwen3:8b` cevaptan önce "düşünme" adımı yapar.
+- `bonsai-2:9b` ve `qwen3:8b` bu makinede başka bir proje için indirilmişti; `docker compose up` bunları kendiliğinden indirmez. Varsayılan model `gemma3:4b` olarak bırakıldı. Denemek için modeli indirin ve Ayarlar sayfasından ya da `LLM_MODEL` ile seçin.
+
 ## Hakem güvenilirliği
 
 `eval/judge-calibration.jsonl`: 71 örnek. 59'u yukarıdaki taban çalıştırmasının gerçek cevapları, 12'si doğru bir cevaptaki sayının bilerek değiştirildiği bozulmuş cevaplar. Ham çıktı: [evaluation-runs/judge-check.txt](evaluation-runs/judge-check.txt). Hakem modeli `gemma3:4b`, tek çalıştırma.
@@ -149,7 +178,6 @@ Etiketlerin sınırı:
 |---|---|
 | Reranker, sorgu genişletme ve `top_k` değişikliğinin **cevap** doğruluğuna etkisi | ölçülmedi (yalnızca arama metrikleri var) |
 | Aynı yapılandırmanın tekrarlı çalıştırmalardaki dağılımı | ölçülmedi |
-| Daha büyük bir cevap modeliyle karşılaştırma | ölçülmedi |
 
 ## Yeniden üretme
 
