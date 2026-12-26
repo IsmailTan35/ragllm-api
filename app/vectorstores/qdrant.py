@@ -20,7 +20,13 @@ SPARSE = "sparse"
 UPSERT_BATCH = 64
 SCROLL_PAGE = 2000
 
-client = httpx.AsyncClient(base_url=settings.qdrant_url, timeout=httpx.Timeout(30, connect=2))
+# Sıkıştırma istenmez: Qdrant gzip'li cevabı iki parçada yazıyor ve TCP gecikmeli onay (delayed ACK) yüzünden
+# her istek yaklaşık 40 ms bekliyordu (30 sonuçluk aramada p50 44 ms → 2 ms; yerel ağda sıkıştırmanın kazancı yok).
+client = httpx.AsyncClient(
+    base_url=settings.qdrant_url,
+    timeout=httpx.Timeout(30, connect=2),
+    headers={"accept-encoding": "identity"},
+)
 
 
 def collection_config(dim: int, m: int, ef_construct: int) -> dict:

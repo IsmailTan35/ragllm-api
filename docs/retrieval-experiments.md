@@ -208,7 +208,8 @@ Komut: `bench_retrieval --preset stores --preset ef --repeat 3`. Ham çıktı: [
 
 - **İsabet aynı:** iki depo aynı embedding ve aynı uzaklık ölçüsüyle aynı sıralamayı veriyor (beklenti doğrulandı).
 - **Qdrant'ın kendi hibriti daha kötü** (40/52'ye karşı 44/52): sunucudaki RRF ağırlıksız; uygulama tarafındaki ağırlıklı RRF'in (anahtar kelime 0,3) kazancı orada yok.
-- **Qdrant bu kurulumda yaklaşık 45 ms daha yavaş.** Aynı Qdrant, aşağıdaki sentetik ölçümde 2 ms'de cevap veriyor; yani fark Qdrant'ın arama hızından değil, uygulamanın Qdrant'a giden istek yolundan geliyor. Nedeni incelenmedi (açık konu).
+- **Qdrant yaklaşık 45 ms daha yavaştı; nedeni bulundu ve giderildi.** Qdrant sıkıştırılmış (gzip) cevabı iki parçada yazıyor; istemci ikinci parçayı beklerken TCP gecikmeli onay (delayed ACK) devreye giriyor ve her istek yaklaşık 40 ms bekliyordu. Sunucunun kendi süresi 0,6 ms idi; 5 sonuçluk (tek parçaya sığan) istek 2 ms, 30 sonuçluk istek 44 ms sürüyordu. İstemci artık sıkıştırma istemiyor (`accept-encoding: identity`). Düzeltmeden sonra aynı ölçüm (arama p50 / p95): pgvector 2,5 / 3,5 ms, Qdrant 3,7 / 5,3 ms; hibritte 3,0 / 5,2 ve 4,3 / 6,1 ms. Yukarıdaki tablo düzeltmeden öncesini gösterir.
+- Qdrant'ın kendi hibriti iki ölçümde 40/52 ve 38/52 verdi; bu ölçüm tekrarlar arasında 2 soru oynuyor.
 - `ef_search` 10 / 40 / 200 hiçbir sonucu değiştirmedi: 30 parçada iki depo da fiilen tam tarama yapıyor.
 
 ### Ölçüm: HNSW parametreleri, 10.000 sentetik vektör
