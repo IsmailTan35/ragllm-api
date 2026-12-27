@@ -56,7 +56,7 @@ def test_broken_modules_are_logged_and_skipped(router_package, caplog):
     assert errors["half_written"].startswith("SyntaxError")
     assert errors["bad_import"].startswith("ModuleNotFoundError")
     assert "açılışta patladı" in errors["raises"]
-    assert "Router yüklenemedi: half_written" in caplog.text
+    assert "Could not load router: half_written" in caplog.text
 
 
 def test_real_app_has_all_existing_endpoints():

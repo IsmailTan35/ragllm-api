@@ -1,6 +1,6 @@
 # Evaluation baseline
 
-Measurement date: 26 December 2026. For definitions see [eval/README.md](../eval/README.md). Raw reports: [evaluation-runs/baseline-60.md](evaluation-runs/baseline-60.md) (per-question results and answers) and [evaluation-runs/grid-mode-topk.md](evaluation-runs/grid-mode-topk.md).
+Measurement date: 26 December 2026. For definitions see [eval/README.md](../eval/README.md). Raw reports: [evaluation-runs/baseline-60.md](evaluation-runs/baseline-60.md) (per-question results and answers) and [evaluation-runs/grid-mode-topk.md](evaluation-runs/grid-mode-topk.md). The raw reports were generated before the report labels became English: their labels are Turkish and their numbers use a decimal comma and `%96` style. The tables below use the labels that the reports print today.
 
 Environment: 10 documents, 30 chunks (`CHUNK_SIZE=1200`), embedding `bge-m3`, answer and judge model `gemma3:4b`, RTX 4070 Ti. Retrieval is restricted to the 10 evaluation documents with `--scope`. Each row is a **single run**; runs were not repeated to measure their spread, so differences of 1–2 questions should be treated as noise.
 
@@ -62,13 +62,13 @@ The new hybrid weights were chosen by looking at these 30 questions; they are ex
 
 | Metric | Value |
 |---|---|
-| Accuracy (final; including unanswerable questions) | 45/60 (75%) |
-| Accuracy (answerable questions) | 39/52 (75%) |
+| Correctness (final; unanswerable questions included) | 45/60 (75%) |
+| Correctness (answerable questions) | 39/52 (75%) |
 | Judge: correct | 38/52 (73%) |
 | Judge: faithful to the context | 54/60 (90%) |
-| Rule: all numbers in the answer appear in the context | 60/60 (100%) |
-| Answers that cite a source | 46/52 (88%) |
-| Citation points to the correct chunk | 30/52 (58%) |
+| Rule: all numbers in the answer are in the context | 60/60 (100%) |
+| Answers with a cited source | 46/52 (88%) |
+| Citation points to the right chunk | 30/52 (58%) |
 | Abstained on unanswerable questions | 6/8 (75%) |
 | Unwarranted "no information" on an answerable question | 6/52 (12%) |
 | Answer language = question language | 58/58 (100%) |
@@ -77,13 +77,13 @@ The new hybrid weights were chosen by looking at these 30 questions; they are ex
 
 | Type | Questions | Hit@1 | Accuracy | Citation correct |
 |---|---|---|---|---|
-| same words (aynı kelimelerle) | 7 | 7/7 | 7/7 (100%) | 5/7 |
-| different words (farklı kelimelerle) | 6 | 5/6 | 5/6 (83%) | 4/6 |
-| inflected (çekim ekli) | 6 | 6/6 | 5/6 (83%) | 3/6 |
-| multi-part (çok parçalı) | 5 | 5/5 | 3/5 (60%) | 3/5 |
-| multi-document (çok belgeli) | 8 | 8/8 | 5/8 (62%) | 3/8 |
-| code / number (kod / numara) | 8 | 7/8 | 4/8 (50%) | 3/8 |
-| unanswerable (cevapsız) | 8 | – | 6/8 (75%) | – |
+| same words | 7 | 7/7 | 7/7 (100%) | 5/7 |
+| different words | 6 | 5/6 | 5/6 (83%) | 4/6 |
+| inflected | 6 | 6/6 | 5/6 (83%) | 3/6 |
+| multi-part | 5 | 5/5 | 3/5 (60%) | 3/5 |
+| multi-document | 8 | 8/8 | 5/8 (62%) | 3/8 |
+| code / number | 8 | 7/8 | 4/8 (50%) | 3/8 |
+| unanswerable | 8 | – | 6/8 (75%) | – |
 
 The row for the 12 cross-lingual questions is in the raw report. The number of questions per type is small (5–12); the ratios only give a rough direction.
 
@@ -92,12 +92,12 @@ The row for the 12 cross-lingual questions is in the raw report. The number of q
 | Error type | Questions |
 |---|---|
 | citation points to the wrong chunk or is invalid | 16 |
-| said "belgelerde yok" ("not in the documents") although the information was in the context | 6 |
-| judge: answer is not supported by the context | 6 |
-| context is correct, the conveyed information is wrong or missing | 3 |
-| retrieval did not return the chunk containing the answer | 3 |
+| said "not in the documents" although the information is in the context | 6 |
+| judge: answer not supported by the context | 6 |
+| context correct, reported fact wrong or missing | 3 |
+| search did not return the chunk containing the answer | 3 |
 | an answer was made up for an unanswerable question | 2 |
-| answer is incomplete | 1 |
+| answer incomplete (some of the facts are present) | 1 |
 
 A question can receive more than one label. Examples:
 
@@ -137,7 +137,7 @@ Same 60 questions, same retrieval (hybrid default, `top_k=6`, restricted to the 
 Reading:
 
 - **The bottleneck was the answer model; a larger model closes it.** Retrieval is the same in all three runs (Hit@1 50/52). All 10 questions where the small model was wrong although the context was correct are correct with `bonsai-2:9b`: the wrong table row (leave after 2 years is 16 days, not 22), the off-topic answer (paternity and moving leave) and the made-up price (Enterprise (Kurumsal) plan) were fixed.
-- **The remaining errors come from retrieval.** For both larger models, the 3 questions with a wrong abstention are the 3 questions where the chunk containing the answer did not make it into the top 6 (purple light, XR-2040 dimensions, IP ratings). Here the model behaves correctly by saying "belgelerde yok" ("not in the documents"); the place to fix is `top_k` or chunking.
+- **The remaining errors come from retrieval.** For both larger models, the 3 questions with a wrong abstention are the 3 questions where the chunk containing the answer did not make it into the top 6 (purple light, XR-2040 dimensions, IP ratings). Here the model behaves correctly by saying that the information is not in the documents; the place to fix is `top_k` or chunking.
 - The difference between the two larger models (57 versus 56) is not meaningful at this set size.
 
 Limits:
@@ -163,7 +163,7 @@ Reading:
 - **The faithfulness verdict is not reliable** (kappa 0.40). There are two separate kinds of error:
   - It said "supported by the context" for answers whose number had been changed or that were attributed to the wrong product (5 of 16 examples; e.g. an answer stating a 24-month warranty instead of 36 months). To catch number errors, the rule-based number check should be used instead of the judge.
   - For 7 of the answers that only said "belgelerde bulunmuyor" ("not in the documents"), it said "not faithful", inventing claims that were not in the answer. In an evaluation run, purely abstaining answers are counted as faithful without asking the judge; this check skips that rule, which is why the error shows up here.
-- Conclusion: the "Judge: faithful to the context 90%" row in the baseline is **unreliable**; the "Rule: all numbers in the answer appear in the context" row is independent of the judge.
+- Conclusion: the "Judge: faithful to the context 90%" row in the baseline is **unreliable**; the "Rule: all numbers in the answer are in the context" row is independent of the judge.
 
 Limits of the labels:
 

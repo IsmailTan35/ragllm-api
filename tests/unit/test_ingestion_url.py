@@ -19,7 +19,7 @@ def resolver(table: dict[str, list[str]]):
     async def resolve(host: str, _port: int):
         calls.append(host)
         if host not in table:
-            raise UrlError(f"Ana makine adı çözülemedi: {host}", 502)
+            raise UrlError(f"The host name could not be resolved: {host}", 502)
         return [ipaddress.ip_address(ip) for ip in table[host]]
 
     resolve.calls = calls
@@ -76,7 +76,7 @@ def test_internet_addresses_are_public(ip):
     ],
 )
 def test_internal_urls_are_rejected_without_network(url):
-    with pytest.raises(UrlError, match="İç ağ") as error:
+    with pytest.raises(UrlError, match="internal network") as error:
         validate_url(url)
     assert error.value.status == 400
 
@@ -84,16 +84,16 @@ def test_internal_urls_are_rejected_without_network(url):
 @pytest.mark.parametrize(
     ("url", "message"),
     [
-        ("ftp://example.com/dosya", "http ve https"),
-        ("file:///etc/passwd", "http ve https"),
-        ("gopher://example.com/", "http ve https"),
-        ("javascript:alert(1)", "http ve https"),
-        ("example.com/sayfa", "http ve https"),
-        ("http://", "ana makine"),
-        ("http://kullanici:parola@example.com/", "parola"),
-        ("http://example.com:99999/", "çözümlenemedi"),
-        ("", "boş"),
-        ("http://example.com/" + "a" * 3000, "uzun"),
+        ("ftp://example.com/dosya", "http and https"),
+        ("file:///etc/passwd", "http and https"),
+        ("gopher://example.com/", "http and https"),
+        ("javascript:alert(1)", "http and https"),
+        ("example.com/sayfa", "http and https"),
+        ("http://", "host name"),
+        ("http://kullanici:parola@example.com/", "password"),
+        ("http://example.com:99999/", "could not be parsed"),
+        ("", "empty"),
+        ("http://example.com/" + "a" * 3000, "too long"),
     ],
 )
 def test_malformed_urls_are_rejected(url, message):
@@ -136,7 +136,7 @@ def test_dns_name_resolving_to_private_address_is_rejected():
         raise AssertionError("iç ağ adresine istek atılmamalı")
 
     for ip in ("127.0.0.1", "10.0.0.7", "169.254.169.254", "::1"):
-        with pytest.raises(UrlError, match="İç ağ"):
+        with pytest.raises(UrlError, match="internal network"):
             fetch("http://masum-gorunen.example/", handler, {"masum-gorunen.example": [ip]})
 
 
@@ -144,7 +144,7 @@ def test_any_private_address_among_several_rejects_the_host():
     def handler(_request):
         raise AssertionError("istek atılmamalı")
 
-    with pytest.raises(UrlError, match="İç ağ"):
+    with pytest.raises(UrlError, match="internal network"):
         fetch("http://karisik.example/", handler, {"karisik.example": [PUBLIC, "192.168.1.5"]})
 
 
@@ -200,7 +200,7 @@ def test_too_many_redirects():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(302, headers={"location": request.url.path + "x"})
 
-    with pytest.raises(UrlError, match="yönlendirme") as error:
+    with pytest.raises(UrlError, match="redirects") as error:
         fetch("http://example.com/", handler, {"example.com": [PUBLIC]})
     assert error.value.status == 502
 
@@ -213,7 +213,7 @@ def test_size_limit_applies_to_declared_and_actual_body():
         return httpx.Response(200, headers={"content-type": "text/html"}, content=b"x" * 5000)
 
     for handler in (declared, streamed):
-        with pytest.raises(UrlError, match="sınırını aşıyor") as error:
+        with pytest.raises(UrlError, match="exceeds the") as error:
             fetch("http://example.com/", handler, {"example.com": [PUBLIC]}, max_bytes=1000)
         assert error.value.status == 413
 
@@ -235,7 +235,7 @@ def test_supported_content_types(content_type, extension):
 @pytest.mark.parametrize("content_type", ["application/json", "image/png", "application/octet-stream", ""])
 def test_unsupported_content_type_is_rejected(content_type):
     headers = {"content-type": content_type} if content_type else {}
-    with pytest.raises(UrlError, match="içerik türü") as error:
+    with pytest.raises(UrlError, match="content type") as error:
         handler = lambda _r: httpx.Response(200, headers=headers, content=b"{}")  # noqa: E731
         fetch("http://example.com/", handler, {"example.com": [PUBLIC]})
     assert error.value.status == 415
@@ -246,17 +246,17 @@ def test_http_error_unresolvable_host_and_timeout():
         fetch("http://example.com/", lambda _r: httpx.Response(404), {"example.com": [PUBLIC]})
     assert error.value.status == 502
 
-    with pytest.raises(UrlError, match="çözülemedi"):
+    with pytest.raises(UrlError, match="could not be resolved"):
         fetch("http://yok.example/", html_response, {})
 
     def slow(_request):
         raise httpx.ReadTimeout("yavaş")
 
-    with pytest.raises(UrlError, match="süre") as error:
+    with pytest.raises(UrlError, match="time limit") as error:
         fetch("http://example.com/", slow, {"example.com": [PUBLIC]})
     assert error.value.status == 504
 
-    with pytest.raises(UrlError, match="süre"):
+    with pytest.raises(UrlError, match="time limit"):
         fetch("http://example.com/", html_response, {"example.com": [PUBLIC]}, timeout=0)
 
 

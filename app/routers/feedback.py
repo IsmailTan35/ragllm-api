@@ -14,16 +14,16 @@ from pydantic import BaseModel, Field
 
 from .. import db
 
-router = APIRouter(prefix="/api", tags=["geri bildirim"])
+router = APIRouter(prefix="/api", tags=["feedback"])
 
 Rating = Literal["up", "down"]
 Reason = Literal["wrong_info", "incomplete", "wrong_source", "irrelevant", "other"]
 REASONS: dict[str, str] = {
-    "wrong_info": "Yanlış bilgi",
-    "incomplete": "Eksik",
-    "wrong_source": "Kaynak yanlış",
-    "irrelevant": "Alakasız",
-    "other": "Diğer",
+    "wrong_info": "Wrong information",
+    "incomplete": "Incomplete",
+    "wrong_source": "Wrong source",
+    "irrelevant": "Irrelevant",
+    "other": "Other",
 }
 
 _RATING_SQL = "CASE WHEN f.rating > 0 THEN 'up' ELSE 'down' END"
@@ -62,9 +62,9 @@ async def put_feedback(message_id: int, body: FeedbackRequest):
     """Saves or changes the feedback (one record per message)."""
     message = await db.fetch_one("SELECT id, role, meta FROM messages WHERE id = %s", (message_id,))
     if message is None:
-        raise HTTPException(404, "Mesaj bulunamadı")
+        raise HTTPException(404, "Message not found")
     if message["role"] != "assistant":
-        raise HTTPException(409, "Yalnızca asistan mesajlarına geri bildirim verilebilir")
+        raise HTTPException(409, "Feedback can only be given on assistant messages")
     comment = (body.comment or "").strip() or None
     await db.execute(
         "INSERT INTO feedback (message_id, trace_id, rating, reason, comment) VALUES (%s, %s, %s, %s, %s) "
@@ -79,14 +79,14 @@ async def put_feedback(message_id: int, body: FeedbackRequest):
 async def get_feedback(message_id: int):
     row = await db.fetch_one(f"SELECT {_COLUMNS} FROM feedback f WHERE f.message_id = %s", (message_id,))
     if row is None:
-        raise HTTPException(404, "Bu mesaj için geri bildirim yok")
+        raise HTTPException(404, "There is no feedback for this message")
     return row
 
 
 @router.delete("/messages/{message_id}/feedback", status_code=204)
 async def delete_feedback(message_id: int):
     if not await db.execute("DELETE FROM feedback WHERE message_id = %s", (message_id,)):
-        raise HTTPException(404, "Bu mesaj için geri bildirim yok")
+        raise HTTPException(404, "There is no feedback for this message")
 
 
 async def _query(rating: str, reason: str | None, limit: int | None, offset: int) -> tuple[list[dict], int]:

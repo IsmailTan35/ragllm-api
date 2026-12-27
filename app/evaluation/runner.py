@@ -84,7 +84,7 @@ async def scope_options(
         "SELECT id FROM documents WHERE filename = ANY(%s) AND status = 'ready' ORDER BY filename, id", (names,)
     )
     if not rows:
-        raise ValueError("Veri kümesinin beklenen belgelerinden hiçbiri yüklü değil; önce belgeleri yükleyin")
+        raise ValueError("None of the dataset's expected documents are uploaded; upload the documents first")
     return options.model_copy(update={"document_ids": [row["id"] for row in rows]})
 
 
@@ -140,12 +140,12 @@ async def _judge(case: dict, answer: str, hits: list[dict], config: RunConfig, t
             timings["judge_correctness_ms"] = result.pop("ms", None)
             out["correctness"] = result
         except judge.JudgeError as exc:
-            log.warning("Hakem çağrısı başarısız (doğruluk): %s", exc)
-            out["correctness"] = {"verdict": None, "reason": f"hata: {exc}"[:300]}
+            log.warning("Judge call failed (correctness): %s", exc)
+            out["correctness"] = {"verdict": None, "reason": f"error: {exc}"[:300]}
 
     if scoring.is_pure_abstention(answer):
         # An answer that only says "not in the documents" is faithful by definition; the small judge errs here.
-        out["faithfulness"] = {"verdict": "faithful", "reason": "kural: yalnızca çekimser cevap", "by_rule": True}
+        out["faithfulness"] = {"verdict": "faithful", "reason": "rule: abstention-only answer", "by_rule": True}
         return out
     try:
         assessed = await judge.assess_faithfulness(hits, answer, config.judge_model)
@@ -155,8 +155,8 @@ async def _judge(case: dict, answer: str, hits: list[dict], config: RunConfig, t
             assessed["citation_support"].pop("ms", None)
             out["citation_support"] = assessed["citation_support"]
     except judge.JudgeError as exc:
-        log.warning("Hakem çağrısı başarısız (sadakat): %s", exc)
-        out["faithfulness"] = {"verdict": None, "reason": f"hata: {exc}"[:300]}
+        log.warning("Judge call failed (faithfulness): %s", exc)
+        out["faithfulness"] = {"verdict": None, "reason": f"error: {exc}"[:300]}
     return out
 
 
@@ -184,7 +184,7 @@ async def evaluate_case(case: dict, options: pipeline.RagOptions, config: RunCon
     except asyncio.CancelledError:
         raise
     except Exception as exc:  # noqa: BLE001 - one question's error must not stop the run; it is written to the result
-        log.warning("Soru çalıştırılamadı: %s", exc, exc_info=True)
+        log.warning("Question could not be run: %s", exc, exc_info=True)
         error = f"{type(exc).__name__}: {exc}"
     timings.setdefault("total_ms", round((time.perf_counter() - started) * 1000, 1))
 
@@ -195,7 +195,7 @@ async def evaluate_case(case: dict, options: pipeline.RagOptions, config: RunCon
         verdicts = await _judge(case, answer, hits, config, timings) if config.judge else None
         answer_metrics = scoring.score_answer(case, answer, hits, retrieval, verdicts)
     elif config.with_answers and error is None:
-        error = "Model boş cevap döndürdü"
+        error = "The model returned an empty answer"
 
     return {
         "position": case["position"],
@@ -248,16 +248,16 @@ async def execute_run(run_id: UUID, worker: str) -> None:
     try:
         options = pipeline.RagOptions(**run["options"])
     except ValueError as exc:  # the RagOptions schema may have changed between saving and running
-        await store.finish_run(run_id, "failed", None, None, f"Kayıtlı seçenekler artık geçerli değil: {exc}"[:2000])
+        await store.finish_run(run_id, "failed", None, None, f"The saved options are no longer valid: {exc}"[:2000])
         return
     config = RunConfig.from_dict(run["config"])
     results: list[dict] = []
     try:
         if run["dataset_id"] is None:
-            raise RuntimeError("Veri kümesi silinmiş; çalıştırma sürdürülemiyor")
+            raise RuntimeError("The dataset was deleted; the run cannot continue")
         cases = select_cases(await store.get_questions(run["dataset_id"]), config)
         if not cases:
-            raise RuntimeError("Seçime uyan soru yok")
+            raise RuntimeError("No questions match the selection")
         if not await store.start_run(run_id, len(cases), worker):
             return  # cancelled in the meantime
         results = await store.get_results(run_id)
@@ -276,7 +276,7 @@ async def execute_run(run_id: UUID, worker: str) -> None:
             return
         errors = [r["error"] for r in results if r.get("error")]
         if errors and len(errors) == len(results):
-            await _finish(run_id, "failed", results, options, f"Tüm sorular hata verdi. İlk hata: {errors[0]}")
+            await _finish(run_id, "failed", results, options, f"All questions failed. First error: {errors[0]}")
         else:
             await _finish(run_id, "completed", results, options)
     except asyncio.CancelledError:
@@ -287,7 +287,7 @@ async def execute_run(run_id: UUID, worker: str) -> None:
             await asyncio.shield(_finish(run_id, "cancelled", results, options))
         raise
     except Exception as exc:  # noqa: BLE001 - background task; the error is written to the run record
-        log.exception("Değerlendirme çalıştırması başarısız: %s", run_id)
+        log.exception("Evaluation run failed: %s", run_id)
         await _finish(run_id, "failed", results, options, f"{type(exc).__name__}: {exc}"[:2000])
 
 
@@ -347,7 +347,7 @@ class Manager:
                 if not self._current.cancelled():
                     raise  # the worker itself was cancelled (shutdown)
             except Exception:  # noqa: BLE001 - execute_run records errors itself; the worker stays alive
-                log.exception("Değerlendirme işçisi beklenmeyen hata aldı")
+                log.exception("Evaluation worker hit an unexpected error")
             finally:
                 self.current_run = None
 

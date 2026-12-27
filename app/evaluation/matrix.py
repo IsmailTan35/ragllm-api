@@ -23,28 +23,28 @@ def expand_grid(grid: dict[str, list[Any]]) -> list[dict]:
         return []
     for key, values in grid.items():
         if not isinstance(values, list) or not values:
-            raise ValueError(f"`grid.{key}` boş olmayan bir liste olmalı")
+            raise ValueError(f"`grid.{key}` must be a non-empty list")
     keys = list(grid)
     return [dict(zip(keys, combo, strict=True)) for combo in itertools.product(*(grid[k] for k in keys))]
 
 
 def describe(options: dict) -> str:
-    """Short name shown in tables: `mode=vector, top_k=3`. `varsayılan` if no option is given."""
+    """Short name shown in tables: `mode=vector, top_k=3`. `default` if no option is given."""
     if not options:
-        return "varsayılan"
+        return "default"
     return ", ".join(f"{key}={json.dumps(value, ensure_ascii=False, default=str)}" for key, value in options.items())
 
 
 def validate_options(options: dict) -> tuple[RagOptions | None, str | None]:
     """(resolved options, None) or (None, skip reason)."""
     if not isinstance(options, dict):
-        return None, "Yapılandırma bir JSON nesnesi olmalı"
+        return None, "A configuration must be a JSON object"
     known = RagOptions.model_fields
     unknown = [key for key in options if key not in known]
     if unknown:
         return None, (
-            f"RagOptions içinde olmayan seçenek: {', '.join(unknown)} "
-            f"(geçerli alanlar: {', '.join(sorted(known))})"
+            f"Option not in RagOptions: {', '.join(unknown)} "
+            f"(valid fields: {', '.join(sorted(known))})"
         )
     try:
         return RagOptions(**options).resolved(), None
@@ -52,7 +52,7 @@ def validate_options(options: dict) -> tuple[RagOptions | None, str | None]:
         problems = "; ".join(
             f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors()
         )
-        return None, f"Geçersiz seçenek değeri: {problems}"
+        return None, f"Invalid option value: {problems}"
 
 
 def plan(configs: list[dict] | None = None, grid: dict[str, list[Any]] | None = None) -> list[dict]:
@@ -63,9 +63,9 @@ def plan(configs: list[dict] | None = None, grid: dict[str, list[Any]] | None = 
     """
     requested = [dict(c) if isinstance(c, dict) else c for c in (configs or [])] + expand_grid(grid or {})
     if not requested:
-        raise ValueError("En az bir yapılandırma gerekli (`configs` ya da `grid`)")
+        raise ValueError("At least one configuration is required (`configs` or `grid`)")
     if len(requested) > MAX_CONFIGS:
-        raise ValueError(f"En fazla {MAX_CONFIGS} yapılandırma çalıştırılabilir (istenen: {len(requested)})")
+        raise ValueError(f"At most {MAX_CONFIGS} configurations can be run (requested: {len(requested)})")
 
     entries: list[dict] = []
     seen: dict[str, str] = {}
@@ -79,7 +79,7 @@ def plan(configs: list[dict] | None = None, grid: dict[str, list[Any]] | None = 
         if resolved is not None:
             key = json.dumps(resolved, sort_keys=True, default=str)
             if key in seen:
-                resolved, reason = None, f"Aynı yapılandırma listede daha önce var: {seen[key]}"
+                resolved, reason = None, f"The same configuration is already in the list: {seen[key]}"
             else:
                 seen[key] = label
         entries.append(

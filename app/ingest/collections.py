@@ -36,9 +36,9 @@ class CollectionError(ValueError):
 def _clean_name(name: str) -> str:
     name = " ".join((name or "").split())
     if not name:
-        raise CollectionError("Koleksiyon adı boş olamaz.")
+        raise CollectionError("Collection name cannot be empty.")
     if len(name) > MAX_NAME_LENGTH:
-        raise CollectionError(f"Koleksiyon adı en fazla {MAX_NAME_LENGTH} karakter olabilir.")
+        raise CollectionError(f"Collection name can be at most {MAX_NAME_LENGTH} characters.")
     return name
 
 
@@ -70,7 +70,7 @@ async def get_collection(collection_id: UUID) -> dict | None:
 async def require_collection(collection_id: UUID) -> dict:
     collection = await get_collection(collection_id)
     if collection is None:
-        raise CollectionError("Koleksiyon bulunamadı", 404)
+        raise CollectionError("Collection not found", 404)
     return collection
 
 
@@ -81,7 +81,7 @@ async def create_collection(name: str, description: str = "") -> dict:
             (_clean_name(name), (description or "").strip()),
         )
     except errors.UniqueViolation as exc:
-        raise CollectionError("Bu adda bir koleksiyon zaten var.", 409) from exc
+        raise CollectionError("A collection with this name already exists.", 409) from exc
     return await get_collection(row["id"])
 
 
@@ -95,7 +95,7 @@ async def update_collection(collection_id: UUID, name: str | None = None, descri
                 "UPDATE collections SET description = %s WHERE id = %s", (description.strip(), collection_id)
             )
     except errors.UniqueViolation as exc:
-        raise CollectionError("Bu adda bir koleksiyon zaten var.", 409) from exc
+        raise CollectionError("A collection with this name already exists.", 409) from exc
     return await get_collection(collection_id)
 
 
@@ -118,21 +118,21 @@ async def delete_collection(collection_id: UUID, documents: str | None, target_i
     """
     collection = await require_collection(collection_id)
     if collection["is_default"]:
-        raise CollectionError("Varsayılan koleksiyon silinemez.", 409)
+        raise CollectionError("The default collection cannot be deleted.", 409)
     if documents not in (None, "move", "delete"):
-        raise CollectionError("documents değeri 'move' ya da 'delete' olmalı.")
+        raise CollectionError("documents must be 'move' or 'delete'.")
     if collection["document_count"] and documents is None:
         raise CollectionError(
-            f"Koleksiyonda {collection['document_count']} belge var. Belgelere ne olacağını seçin: "
-            "documents=move (başka koleksiyona taşı) ya da documents=delete (belgeleri de sil).",
+            f"The collection has {collection['document_count']} documents. Choose what happens to them: "
+            "documents=move (move to another collection) or documents=delete (delete the documents too).",
             409,
         )
     target_id = target_id or DEFAULT_COLLECTION_ID
     if documents == "move":
         if target_id == collection_id:
-            raise CollectionError("Belgeler silinen koleksiyonun kendisine taşınamaz.")
+            raise CollectionError("Documents cannot be moved into the collection being deleted.")
         if await get_collection(target_id) is None:
-            raise CollectionError("Hedef koleksiyon bulunamadı", 404)
+            raise CollectionError("Target collection not found", 404)
 
     paths: list[str] = []
     moved = deleted = 0

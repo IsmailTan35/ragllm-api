@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ..evaluation import compare, dataset, judge, matrix, report, runner, scoring, store
 from ..rag.pipeline import RagOptions
 
-router = APIRouter(prefix="/api/evaluation", tags=["değerlendirme"])
+router = APIRouter(prefix="/api/evaluation", tags=["evaluation"])
 
 RunStatus = Literal["queued", "running", "completed", "failed", "cancelled", "skipped"]
 ExportFormat = Literal["json", "markdown"]
@@ -46,7 +46,7 @@ class DatasetImport(BaseModel):
     @model_validator(mode="after")
     def _one_source(self) -> "DatasetImport":
         if (self.jsonl is None) == (self.questions is None):
-            raise ValueError("`jsonl` ya da `questions` alanlarından tam olarak biri verilmeli")
+            raise ValueError("Exactly one of `jsonl` and `questions` must be given")
         return self
 
 
@@ -131,21 +131,21 @@ def _headline(metrics: dict | None) -> dict | None:
 async def _dataset_or_404(dataset_id: UUID) -> dict:
     found = await store.get_dataset(dataset_id)
     if found is None:
-        raise HTTPException(404, "Veri kümesi bulunamadı")
+        raise HTTPException(404, "Dataset not found")
     return found
 
 
 async def _run_or_404(run_id: UUID) -> dict:
     run = await store.get_run(run_id)
     if run is None:
-        raise HTTPException(404, "Çalıştırma bulunamadı")
+        raise HTTPException(404, "Run not found")
     return run
 
 
 async def _experiment_or_404(experiment_id: UUID) -> dict:
     experiment = await store.get_experiment(experiment_id)
     if experiment is None:
-        raise HTTPException(404, "Deney bulunamadı")
+        raise HTTPException(404, "Experiment not found")
     return experiment
 
 
@@ -154,7 +154,7 @@ async def _cases(dataset_id: UUID, config: runner.RunConfig) -> tuple[list[dict]
     questions = await store.get_questions(dataset_id)
     selected = len(runner.select_cases(questions, config))
     if not selected:
-        raise HTTPException(422, "Seçime uyan soru yok (`limit`, `question_types` ve veri kümesini kontrol edin)")
+        raise HTTPException(422, "No question matches the selection (check `limit`, `question_types` and the dataset)")
     return questions, selected
 
 
@@ -208,10 +208,10 @@ async def import_dataset(body: DatasetImport):
     except dataset.DatasetError as exc:
         raise HTTPException(422, str(exc)) from exc
     if not cases:
-        raise HTTPException(422, "Veri kümesinde soru yok")
+        raise HTTPException(422, "The dataset has no questions")
     dataset_id = await store.save_dataset(body.name.strip(), body.description, cases, body.replace)
     if dataset_id is None:
-        raise HTTPException(409, "Bu adda bir veri kümesi var; değiştirmek için `replace: true` gönderin")
+        raise HTTPException(409, "A dataset with this name already exists; send `replace: true` to replace it")
     found = await store.get_dataset(dataset_id)
     return {**found, "type_counts": dataset.type_counts(cases)}
 
@@ -238,7 +238,7 @@ async def delete_dataset(dataset_id: UUID):
     await _dataset_or_404(dataset_id)
     runs, _ = await store.list_runs(dataset_id=dataset_id, limit=500)
     if any(run["status"] in store.ACTIVE for run in runs):
-        raise HTTPException(409, "Bu veri kümesinde süren bir çalıştırma var; önce iptal edin")
+        raise HTTPException(409, "A run is in progress on this dataset; cancel it first")
     await store.delete_dataset(dataset_id)
 
 
@@ -298,9 +298,9 @@ async def get_run(run_id: UUID):
 @router.get("/runs/{run_id}/results")
 async def get_results(
     run_id: UUID,
-    only_failed: bool = Query(False, description="Yalnızca hata etiketi olan sorular"),
+    only_failed: bool = Query(False, description="Only questions that have an error tag"),
     question_type: str | None = None,
-    include_content: bool = Query(True, description="Parça metinleri dahil edilsin mi"),
+    include_content: bool = Query(True, description="Whether to include the chunk texts"),
 ):
     await _run_or_404(run_id)
     results = await store.get_results(run_id)
@@ -318,7 +318,7 @@ async def get_results(
 async def cancel_run(run_id: UUID):
     run = await _run_or_404(run_id)
     if run["status"] not in store.ACTIVE:
-        raise HTTPException(409, f"Çalıştırma zaten bitmiş (durum: {run['status']})")
+        raise HTTPException(409, f"The run has already finished (status: {run['status']})")
     await store.request_cancel(run_id)
     runner.manager.cancel_current(run_id)
     return _run_view(await _run_or_404(run_id))
@@ -328,7 +328,7 @@ async def cancel_run(run_id: UUID):
 async def delete_run(run_id: UUID):
     run = await _run_or_404(run_id)
     if run["status"] in store.ACTIVE:
-        raise HTTPException(409, "Süren çalıştırma silinemez; önce iptal edin")
+        raise HTTPException(409, "A run in progress cannot be deleted; cancel it first")
     await store.delete_run(run_id)
 
 
@@ -346,11 +346,11 @@ async def export_run(run_id: UUID, format: ExportFormat = "json"):
 
 async def _comparison(base: UUID, candidate: UUID) -> dict:
     if base == candidate:
-        raise HTTPException(422, "Karşılaştırmak için iki farklı çalıştırma gerekli")
+        raise HTTPException(422, "Two different runs are needed for a comparison")
     base_run, candidate_run = await _run_or_404(base), await _run_or_404(candidate)
     for run in (base_run, candidate_run):
         if run["metrics"] is None:
-            raise HTTPException(409, f"Çalıştırmanın henüz sonucu yok: {run['name']} (durum: {run['status']})")
+            raise HTTPException(409, f"The run has no results yet: {run['name']} (status: {run['status']})")
     return compare.compare_runs(
         base_run, await store.get_results(base), candidate_run, await store.get_results(candidate)
     )
@@ -476,7 +476,7 @@ async def cancel_experiment(experiment_id: UUID):
 async def delete_experiment(experiment_id: UUID):
     await _experiment_or_404(experiment_id)
     if any(run["status"] in store.ACTIVE for run in await store.experiment_runs(experiment_id)):
-        raise HTTPException(409, "Süren deney silinemez; önce iptal edin")
+        raise HTTPException(409, "An experiment in progress cannot be deleted; cancel it first")
     await store.delete_experiment(experiment_id)
 
 

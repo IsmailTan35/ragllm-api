@@ -107,7 +107,7 @@ class QdrantStore(VectorStore):
             r = await client.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
             raise VectorStoreError(
-                f"Qdrant'a ulaşılamıyor ({settings.qdrant_url}): {str(exc) or type(exc).__name__}"
+                f"Cannot reach Qdrant ({settings.qdrant_url}): {str(exc) or type(exc).__name__}"
             ) from exc
         if r.status_code >= 400:
             try:

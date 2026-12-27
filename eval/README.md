@@ -83,14 +83,14 @@ Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend
 |---|---|
 | `--mode {hybrid,vector,keyword}` | Retrieval mode (default `hybrid`) |
 | `--top-k N` | Number of chunks looked at / given to the model (default `TOP_K`) |
-| `--option ANAHTAR=DEĞER` | (KEY=VALUE) Any `RagOptions` field; repeatable. `--option rerank=true --option query_expansion=hyde` |
+| `--option KEY=VALUE` | Any `RagOptions` field; repeatable. `--option rerank=true --option query_expansion=hyde` |
 | `--answers` | Also generate answers and measure answer quality |
 | `--no-judge` | Do not run the LLM judge; rule-based checks only |
 | `--judge-model MODEL` | Judge model (default `LLM_MODEL`) |
 | `--limit N`, `--types a,b` | Only the first N questions / only these types |
 | `--scope` | Restrict retrieval to the expected documents in the input (so that the measurement is not distorted if the database has other documents) |
-| `--grid ANAHTAR=D1,D2` | (KEY=V1,V2) Experiment grid axis; repeatable. The product of the axes runs in sequence and is summarised in a single table |
-| `--save`, `--name AD`, `--dataset AD` | (`AD` = NAME) Save the results to the database (they can be viewed and compared from the UI and the API) |
+| `--grid KEY=V1,V2` | Experiment grid axis; repeatable. The product of the axes runs in sequence and is summarised in a single table |
+| `--save`, `--name NAME`, `--dataset DATASET` | Save the results to the database (they can be viewed and compared from the UI and the API) |
 | `--format {text,json,markdown}` | Output format |
 | `--judge-check` | Measure the judge's agreement using the hand-labelled examples on stdin |
 
@@ -104,7 +104,7 @@ If an option that is not in `RagOptions` or an invalid value is requested, that 
 
 ## How to read the output
 
-For each question the output shows the rank of the first chunk that comes from the right document (`sıra 2`, "rank 2"), `BULUNAMADI` ("not found") or (for questions with no expected document) `cevapsız` ("unanswerable"). With `--answers`, the second column shows whether the answer is correct, and the `<...>` at the end of the line shows the error tags. The **last four lines** of the text output are the same as in the old script: `Mod` (mode), `Soru sayısı` (number of questions), `İsabet@K` (Hit@K), `MRR`.
+For each question the output shows the rank of the first chunk that comes from the right document (`rank 2`), `NOT FOUND` or (for questions with no expected document) `unanswerable`. With `--answers`, the second column shows whether the answer is correct (`correct`, `WRONG` or `?`), and the `<...>` at the end of the line shows the error tags. The **last four lines** of the text output are the fields of the old script: `Mode`, `Questions`, `Hit@K` (K is the `--top-k` value, e.g. `Hit@6`), `MRR`. The whole output is in English; rates are printed as `27/30 (90%)` and averages with a decimal point (`0.950`). The raw files under `docs/evaluation-runs/` predate this and still show the Turkish labels and a decimal comma.
 
 ### Retrieval metrics
 
@@ -126,7 +126,7 @@ Calculated over the questions that have an expected document (unanswerable quest
 | Correctness | **Rule:** does every number/code/phrase in `key_facts` appear in the answer (`14` is not searched for inside `140`; `1.500` = `1,500` = `1500`; "üç" (three) = 3). **Judge:** the LLM compares the answer with the reference answer (`correct` / `partial` / `incorrect` / `abstained`). Final decision: the rule if there are key facts, otherwise the judge; for an unanswerable question, abstaining |
 | Faithfulness to the context | **Judge:** is every claim in the answer present in the retrieved chunks. **Rule:** is there a number in the answer that appears in none of the retrieved chunks (catches the model carrying a number over wrongly) |
 | Citation | Rule: are the `[n]` numbers valid; does the citation next to each key fact in the answer point to the chunk that actually contains that fact; how many of the cited chunks contain the answer (precision) |
-| Abstention | Rule: in unanswerable questions, is the "belgelerde yok" ("not in the documents") pattern present. The same pattern together with a wrong answer in an answerable question = false abstention |
+| Abstention | Rule: in unanswerable questions, is a "not in the documents" phrase present (pattern matching for Turkish and English phrasings such as "bulunmuyor", "yer almıyor", "is not mentioned", "no information"). The same pattern together with a wrong answer in an answerable question = false abstention |
 | Language | Rule: is the language of the answer (stop word count) the same as the language of the question |
 | Context right, answer wrong | Number of questions where the final decision is "wrong" although the chunks containing the answer were given to the model |
 

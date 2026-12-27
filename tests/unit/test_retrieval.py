@@ -69,19 +69,19 @@ def test_document_filter_is_applied_to_every_candidate_query(sql_for, count):
 
 
 def test_invalid_mode():
-    with pytest.raises(ValueError, match="Geçersiz arama modu"):
+    with pytest.raises(ValueError, match="Invalid search mode"):
         asyncio.run(retrieval.search("soru", [0.1], top_k=3, mode="fuzzy"))
 
 
 def test_invalid_keyword_ranker():
-    with pytest.raises(ValueError, match="Geçersiz anahtar kelime sıralaması"):
+    with pytest.raises(ValueError, match="Invalid keyword ranker"):
         build_keyword_sql("tfidf")
-    with pytest.raises(ValueError, match="Geçersiz anahtar kelime sıralaması"):
+    with pytest.raises(ValueError, match="Invalid keyword ranker"):
         asyncio.run(retrieval.search("soru", None, top_k=3, mode="keyword", keyword_ranker="tfidf"))
 
 
 def test_invalid_vector_store():
-    with pytest.raises(ValueError, match="Geçersiz vektör deposu"):
+    with pytest.raises(ValueError, match="Invalid vector store"):
         asyncio.run(retrieval.search("soru", [0.1], top_k=3, mode="vector", vector_store="faiss"))
 
 

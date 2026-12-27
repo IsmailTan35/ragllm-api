@@ -74,7 +74,7 @@ def test_scanned_pdf_real_ocr_reads_turkish():
 
 def test_unsupported_extension_raises():
     assert ".xyz" not in SUPPORTED_EXTENSIONS
-    with pytest.raises(ValueError, match="Desteklenmeyen"):
+    with pytest.raises(ValueError, match="Unsupported"):
         extract_pages(FIXTURES / "desteklenmeyen.xyz")
 
 

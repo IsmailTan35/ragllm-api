@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query
 from .. import db
 from ..llm import ollama
 
-router = APIRouter(prefix="/api/stats", tags=["istatistik"])
+router = APIRouter(prefix="/api/stats", tags=["statistics"])
 
 # Trace replays are not user questions; they are left out of the usage statistics.
 _REAL = "NOT (t.extra ? 'replay_of')"

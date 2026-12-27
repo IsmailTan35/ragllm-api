@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from ..ingest import collections, service
 
-router = APIRouter(prefix="/api/collections", tags=["koleksiyonlar"])
+router = APIRouter(prefix="/api/collections", tags=["collections"])
 
 
 class CollectionCreate(BaseModel):
@@ -46,7 +46,7 @@ async def create_collection(body: CollectionCreate):
 async def get_collection(collection_id: UUID):
     collection = await collections.get_collection(collection_id)
     if collection is None:
-        raise HTTPException(404, "Koleksiyon bulunamadı")
+        raise HTTPException(404, "Collection not found")
     return collection
 
 
@@ -62,10 +62,10 @@ async def update_collection(collection_id: UUID, body: CollectionUpdate):
 async def delete_collection(
     collection_id: UUID,
     documents: Literal["move", "delete"] | None = Query(
-        default=None, description="Koleksiyondaki belgelere ne olacağı; koleksiyon boş değilse zorunlu."
+        default=None, description="What happens to the collection's documents; required unless the collection is empty."
     ),
     target_collection_id: UUID | None = Query(
-        default=None, description="documents=move için hedef; verilmezse varsayılan koleksiyon."
+        default=None, description="Target for documents=move; the default collection if omitted."
     ),
 ):
     try:

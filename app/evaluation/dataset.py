@@ -35,14 +35,14 @@ QUESTION_TYPES = (
     "unanswerable",  # answer not in the documents
 )
 TYPE_LABELS = {
-    "same_words": "aynı kelimelerle",
-    "paraphrase": "farklı kelimelerle",
-    "code": "kod / numara",
-    "cross_lingual": "diller arası",
-    "inflected": "çekim ekli",
-    "multi_part": "çok parçalı",
-    "multi_doc": "çok belgeli",
-    "unanswerable": "cevapsız",
+    "same_words": "same words",
+    "paraphrase": "different words",
+    "code": "code / number",
+    "cross_lingual": "cross-lingual",
+    "inflected": "inflected",
+    "multi_part": "multi-part",
+    "multi_doc": "multi-document",
+    "unanswerable": "unanswerable",
 }
 MAX_QUESTIONS = 2000
 
@@ -73,7 +73,7 @@ def _str_list(value: Any, field: str, where: str) -> list[str]:
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
-        raise DatasetError(f"{where}: `{field}` metin ya da metin listesi olmalı")
+        raise DatasetError(f"{where}: `{field}` must be a string or a list of strings")
     return [v.strip() for v in value]
 
 
@@ -81,7 +81,7 @@ def _key_facts(value: Any, where: str) -> list[list[str]] | None:
     if value is None:
         return None
     if not isinstance(value, list):
-        raise DatasetError(f"{where}: `key_facts` liste olmalı")
+        raise DatasetError(f"{where}: `key_facts` must be a list")
     out: list[list[str]] = []
     for item in value:
         alternatives = _str_list(item, "key_facts", where)
@@ -95,12 +95,12 @@ def normalize_case(raw: Any, position: int, line: int | None = None) -> dict:
 
     `position` is the question's order in the set, `line` (if given) the file line shown in the error message.
     """
-    where = f"satır {line or position}"
+    where = f"line {line or position}"
     if not isinstance(raw, dict):
-        raise DatasetError(f"{where}: JSON nesnesi bekleniyor")
+        raise DatasetError(f"{where}: expected a JSON object")
     question = raw.get("question")
     if not isinstance(question, str) or not question.strip():
-        raise DatasetError(f"{where}: `question` boş olamaz")
+        raise DatasetError(f"{where}: `question` cannot be empty")
     question = question.strip()
 
     files = _str_list(raw.get("expected_file"), "expected_file", where)
@@ -110,25 +110,25 @@ def normalize_case(raw: Any, position: int, line: int | None = None) -> dict:
 
     page = raw.get("expected_page")
     if page is not None and (isinstance(page, bool) or not isinstance(page, int)):
-        raise DatasetError(f"{where}: `expected_page` tam sayı olmalı")
+        raise DatasetError(f"{where}: `expected_page` must be an integer")
 
     answer = raw.get("expected_answer")
     if answer is not None and not isinstance(answer, str):
-        raise DatasetError(f"{where}: `expected_answer` metin olmalı")
+        raise DatasetError(f"{where}: `expected_answer` must be a string")
     answer = (answer or "").strip() or None
 
     qtype = raw.get("type", raw.get("question_type"))
     if qtype is not None and (not isinstance(qtype, str) or not qtype.strip() or len(qtype) > 50):
-        raise DatasetError(f"{where}: `type` kısa bir metin olmalı")
+        raise DatasetError(f"{where}: `type` must be a short string")
 
     answerable = raw.get("answerable")
     if answerable is None:
         # Old format: treat as answerable if there is an expected document or no expectation at all.
         answerable = not (qtype == "unanswerable")
     if not isinstance(answerable, bool):
-        raise DatasetError(f"{where}: `answerable` true/false olmalı")
+        raise DatasetError(f"{where}: `answerable` must be true/false")
     if not answerable and files:
-        raise DatasetError(f"{where}: cevapsız soruda beklenen belge olamaz")
+        raise DatasetError(f"{where}: an unanswerable question cannot have expected documents")
 
     key_facts = _key_facts(raw.get("key_facts"), where)
     if key_facts is None and answerable and answer:
@@ -136,7 +136,7 @@ def normalize_case(raw: Any, position: int, line: int | None = None) -> dict:
 
     language = raw.get("lang", raw.get("language"))
     if language is not None and not isinstance(language, str):
-        raise DatasetError(f"{where}: `lang` metin olmalı")
+        raise DatasetError(f"{where}: `lang` must be a string")
 
     external_id = raw.get("id")
     return {
@@ -164,17 +164,17 @@ def parse_jsonl(text: str) -> list[dict]:
         try:
             raw = json.loads(line)
         except ValueError as exc:
-            raise DatasetError(f"satır {number}: geçersiz JSON ({exc})") from exc
+            raise DatasetError(f"line {number}: invalid JSON ({exc})") from exc
         cases.append(normalize_case(raw, len(cases) + 1, number))
         if len(cases) > MAX_QUESTIONS:
-            raise DatasetError(f"En fazla {MAX_QUESTIONS} soru içe aktarılabilir")
+            raise DatasetError(f"At most {MAX_QUESTIONS} questions can be imported")
     return cases
 
 
 def parse_items(items: list[Any]) -> list[dict]:
     """List of questions from ready JSON objects (`questions` in the API body)."""
     if len(items) > MAX_QUESTIONS:
-        raise DatasetError(f"En fazla {MAX_QUESTIONS} soru içe aktarılabilir")
+        raise DatasetError(f"At most {MAX_QUESTIONS} questions can be imported")
     return [normalize_case(raw, position) for position, raw in enumerate(items, start=1)]
 
 

@@ -18,7 +18,7 @@ from . import _chat_service as service
 from . import _export as export
 from . import _settings_store as store
 
-router = APIRouter(prefix="/api/conversations", tags=["sohbetler"])
+router = APIRouter(prefix="/api/conversations", tags=["conversations"])
 
 _LIST_COLUMNS = (
     "c.id, c.title, c.created_at, c.updated_at, c.pinned, c.archived, "
@@ -134,7 +134,7 @@ async def _load(conversation_id: UUID) -> tuple[dict, list[dict]]:
         (conversation_id,),
     )
     if conversation is None:
-        raise HTTPException(404, "Sohbet bulunamadı")
+        raise HTTPException(404, "Conversation not found")
     messages = await db.fetch_all(
         f"SELECT m.id, m.role, m.content, m.sources, m.created_at, m.meta, {_FEEDBACK_JSON} "
         "FROM messages m WHERE m.conversation_id = %s ORDER BY m.id",
@@ -185,13 +185,13 @@ async def update_conversation(conversation_id: UUID, body: ConversationPatch):
     `null` for `options`, `generation` or `collection_ids` clears that option."""
     current = await db.fetch_one("SELECT options FROM conversations WHERE id = %s", (conversation_id,))
     if current is None:
-        raise HTTPException(404, "Sohbet bulunamadı")
+        raise HTTPException(404, "Conversation not found")
     given = body.model_fields_set
     sets, params = [], []
     if "title" in given and body.title is not None:
         title = body.title.strip()
         if not title:
-            raise HTTPException(422, "Başlık boş olamaz")
+            raise HTTPException(422, "The title cannot be empty")
         sets.append("title = %s")
         params.append(title)
     for name in ("pinned", "archived"):
@@ -220,7 +220,7 @@ async def update_conversation(conversation_id: UUID, body: ConversationPatch):
         f"SELECT {_LIST_COLUMNS}, c.options FROM conversations c WHERE c.id = %s", (conversation_id,)
     )
     if stored.get("collection_ids") and await store.collection_document_ids([]) is None:
-        conversation["notes"] = ["Koleksiyon desteği henüz yüklü değil; collection_ids saklandı ama uygulanmıyor."]
+        conversation["notes"] = ["Collection support is not installed yet; collection_ids is stored but not applied."]
     return conversation
 
 
@@ -229,13 +229,13 @@ async def generate_title(conversation_id: UUID):
     """Generates a short title with the LLM from the conversation's first user message and saves it."""
     conversation = await db.fetch_one("SELECT id, title FROM conversations WHERE id = %s", (conversation_id,))
     if conversation is None:
-        raise HTTPException(404, "Sohbet bulunamadı")
+        raise HTTPException(404, "Conversation not found")
     first = await db.fetch_one(
         "SELECT content FROM messages WHERE conversation_id = %s AND role = 'user' ORDER BY id LIMIT 1",
         (conversation_id,),
     )
     if first is None:
-        raise HTTPException(409, "Sohbette başlık üretilecek mesaj yok")
+        raise HTTPException(409, "The conversation has no message to generate a title from")
     effective = await store.effective()
     fallback = service.make_title(first["content"])
     title = await generation.generate_title(first["content"], effective.rag.model, fallback="")
@@ -253,7 +253,7 @@ async def list_versions(conversation_id: UUID, message_id: int):
         "SELECT id, meta FROM messages WHERE id = %s AND conversation_id = %s", (message_id, conversation_id)
     )
     if message is None:
-        raise HTTPException(404, "Mesaj bulunamadı")
+        raise HTTPException(404, "Message not found")
     versions = await db.fetch_all(
         "SELECT version, content, sources, meta, created_at, replaced_at FROM message_versions "
         "WHERE message_id = %s ORDER BY version",
@@ -290,4 +290,4 @@ async def export_conversation(
 async def delete_conversation(conversation_id: UUID):
     deleted = await db.execute("DELETE FROM conversations WHERE id = %s", (conversation_id,))
     if not deleted:
-        raise HTTPException(404, "Sohbet bulunamadı")
+        raise HTTPException(404, "Conversation not found")

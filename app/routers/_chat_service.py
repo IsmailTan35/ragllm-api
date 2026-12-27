@@ -84,7 +84,7 @@ async def load_conversation(conversation_id: UUID) -> dict:
         "SELECT id, title, options, summary, summary_upto FROM conversations WHERE id = %s", (conversation_id,)
     )
     if row is None:
-        raise HTTPException(404, "Sohbet bulunamadı")
+        raise HTTPException(404, "Conversation not found")
     return row
 
 
@@ -197,7 +197,7 @@ async def _persist(job: ChatJob, outcome: ChatOutcome) -> None:
         run.ctx.trace.extra.update(job.trace_extra)
         outcome.trace_id = await tracing.save(run.ctx.trace)
     except Exception:  # noqa: BLE001 - a save error must not cut the stream short; `done` is still sent
-        log.exception("Cevap ya da iz kaydedilemedi")
+        log.exception("Could not save the answer or the trace")
 
 
 # ---------------------------------------------------------------- execution
@@ -235,7 +235,7 @@ async def execute(job: ChatJob, emit: Callable[[dict], None]) -> ChatOutcome:
     run.finalize()
     await _persist(job, outcome)
     if cancelled:
-        log.info("İstemci bağlantıyı kesti; %d karakterlik yarım cevap kaydedildi", len(ctx.answer))
+        log.info("Client disconnected; saved a partial answer of %d characters", len(ctx.answer))
         return outcome
 
     if job.first_exchange and job.server.auto_title and outcome.message_id and job.conversation_id:
@@ -250,8 +250,8 @@ async def _produce(job: ChatJob, queue: asyncio.Queue) -> None:
     try:
         outcome = await execute(job, queue.put_nowait)
     except Exception:  # noqa: BLE001 - an unexpected error must not leave the stream hanging
-        log.exception("Sohbet işi beklenmedik biçimde sonlandı")
-        queue.put_nowait({"type": "error", "message": "Beklenmeyen sunucu hatası", "code": "internal_error"})
+        log.exception("Chat job ended unexpectedly")
+        queue.put_nowait({"type": "error", "message": "Unexpected server error", "code": "internal_error"})
         queue.put_nowait({"type": "done", "trace_id": None})
         outcome = None
     finally:
@@ -261,7 +261,7 @@ async def _produce(job: ChatJob, queue: asyncio.Queue) -> None:
         try:
             await update_summary(job.conversation_id, job.generation, job.rag.model)
         except Exception:  # noqa: BLE001 - the summary is optional
-            log.exception("Sohbet özeti güncellenemedi")
+            log.exception("Could not update the conversation summary")
 
 
 async def stream(job: ChatJob) -> AsyncIterator[str]:

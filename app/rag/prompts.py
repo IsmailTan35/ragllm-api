@@ -17,35 +17,35 @@ _BASE_RULES = SYSTEM_PROMPT.rsplit("\n", 1)[0]
 # rule in the system prompt once it has read the context.
 TEMPLATES: dict[str, dict[str, str]] = {
     "default": {
-        "title": "Varsayılan",
-        "description": "Kısa ve net cevap, her bilgiden sonra kaynak numarası.",
+        "title": "Default",
+        "description": "Short, clear answer with a source number after each fact.",
         "prompt": SYSTEM_PROMPT,
     },
     "concise": {
-        "title": "Kısa cevap",
-        "description": "En fazla iki cümle; yalnızca sorulan bilgi.",
+        "title": "Short answer",
+        "description": "At most two sentences; only the information asked for.",
         "prompt": _BASE_RULES
         + "\n- En fazla iki cümleyle cevap ver. Yalnızca sorulan bilgiyi yaz; giriş cümlesi ve ek açıklama ekleme.",
         "reminder": "(En fazla iki cümleyle cevap ver.)",
     },
     "detailed": {
-        "title": "Ayrıntılı açıklama",
-        "description": "Koşullar, istisnalar ve ilgili sayılarla birlikte açıklar.",
+        "title": "Detailed explanation",
+        "description": "Explains with the conditions, exceptions and relevant numbers.",
         "prompt": _BASE_RULES
         + "\n- Ayrıntılı açıkla: önce sorunun doğrudan cevabını ver, sonra bağlamdaki ilgili koşulları, "
         "istisnaları ve sayıları paragraflar halinde anlat. Bağlamda olmayan ayrıntı ekleme.",
     },
     "bullets": {
-        "title": "Madde madde",
-        "description": "Cevabı kısa maddeler halinde verir.",
+        "title": "Bullet points",
+        "description": "Gives the answer as short bullet points.",
         "prompt": _BASE_RULES
         + '\n- Cevabı madde madde yaz: her satır "- " ile başlasın, tek bir bilgi içersin ve kaynak '
         "numarasıyla bitsin. Giriş ya da kapanış cümlesi yazma.",
         "reminder": '(Cevabı madde madde yaz; her satır "- " ile başlasın.)',
     },
     "quotes": {
-        "title": "Yalnızca alıntı",
-        "description": "Yorum katmadan, bağlamdan birebir kopyalanmış cümlelerle cevaplar (alıntı satırları).",
+        "title": "Quotes only",
+        "description": "Answers with sentences copied verbatim from the context, without commentary (quote lines).",
         # A separate prompt instead of the shared rules: the "answer briefly and clearly" rule pushes a small
         # model to rephrase; the "quote extractor" role makes it copy verbatim.
         "prompt": """Sen bir alıntı çıkarıcısın. Kullanıcının sorusunu cevaplayan cümleleri "Bağlam" bölümünden \

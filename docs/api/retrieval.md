@@ -221,7 +221,7 @@ There is no body. Writes what is missing, deletes what is extra:
 {"upserted": 3, "deleted": 0, "postgres_count": 33, "rebuilt": false, "collection_created": false, "duration_ms": 41.7}
 ```
 
-If another backend instance is synchronising at the same time, it returns `{"skipped": true, "reason": "başka bir örnek eşitliyor"}` ("another instance is synchronising").
+If another backend instance is synchronising at the same time, it returns `{"skipped": true, "reason": "another instance is syncing"}`.
 
 ### `POST /api/vector-stores/qdrant/rebuild`
 

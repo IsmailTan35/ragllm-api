@@ -42,15 +42,15 @@ class ChunkSettings:
 
     def __post_init__(self) -> None:
         if self.strategy not in STRATEGIES:
-            raise ValueError(f"Geçersiz parçalama stratejisi: {self.strategy!r} (geçerli: {', '.join(STRATEGIES)})")
+            raise ValueError(f"Invalid chunking strategy: {self.strategy!r} (valid: {', '.join(STRATEGIES)})")
         if not MIN_SIZE <= self.size <= MAX_SIZE:
-            raise ValueError(f"Parça boyutu {MIN_SIZE} ile {MAX_SIZE} arasında olmalı (verilen: {self.size})")
+            raise ValueError(f"Chunk size must be between {MIN_SIZE} and {MAX_SIZE} (given: {self.size})")
         if not 0 <= self.overlap <= self.size // 2:
             raise ValueError(
-                f"Örtüşme 0 ile boyutun yarısı ({self.size // 2}) arasında olmalı (verilen: {self.overlap})"
+                f"Overlap must be between 0 and half the size ({self.size // 2}) (given: {self.overlap})"
             )
         if self.semantic_threshold is not None and not 0 < self.semantic_threshold < 1:
-            raise ValueError("semantic_threshold 0 ile 1 arasında olmalı")
+            raise ValueError("semantic_threshold must be between 0 and 1")
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -451,7 +451,7 @@ async def chunk_pages(pages: Pages, settings: ChunkSettings, embed: Embedder | N
     The `semantic` strategy needs `embed`. Chunk ranges are relative to the full text (see `page_offsets`).
     """
     if settings.strategy == "semantic" and embed is None:
-        raise ValueError("semantic stratejisi için embedding fonksiyonu gerekir")
+        raise ValueError("The semantic strategy needs an embedding function")
 
     chunks: list[Chunk] = []
     tracker = HeadingTracker()

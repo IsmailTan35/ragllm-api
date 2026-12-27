@@ -26,7 +26,7 @@ from ..ingest import chunking, collections, html_text, service, store, urlfetch
 from ..ingest.chunking import ChunkSettings, Strategy
 from ..ingest.parsing import SUPPORTED_EXTENSIONS
 
-router = APIRouter(prefix="/api/documents", tags=["belgeler"])
+router = APIRouter(prefix="/api/documents", tags=["documents"])
 
 UPLOAD_DIR = Path(settings.upload_dir)
 MAX_TEXT_CHARS = 5_000_000
@@ -120,16 +120,16 @@ def _clean_metadata(metadata: dict | None) -> dict:
     """Metadata is a flat key-value dict: values can be text, number, boolean or null."""
     metadata = metadata or {}
     if len(metadata) > MAX_METADATA_KEYS:
-        raise HTTPException(400, f"Üstveride en fazla {MAX_METADATA_KEYS} anahtar olabilir.")
+        raise HTTPException(400, f"Metadata can have at most {MAX_METADATA_KEYS} keys.")
     clean: dict = {}
     for key, value in metadata.items():
         key = str(key).strip()
         if not key or len(key) > 64:
-            raise HTTPException(400, "Üstveri anahtarı 1-64 karakter olmalı.")
+            raise HTTPException(400, "A metadata key must be 1-64 characters.")
         if value is not None and not isinstance(value, str | int | float | bool):
-            raise HTTPException(400, f"Üstveri değeri metin, sayı ya da mantıksal olmalı: {key}")
+            raise HTTPException(400, f"A metadata value must be text, a number or a boolean: {key}")
         if isinstance(value, str) and len(value) > 2000:
-            raise HTTPException(400, f"Üstveri değeri en fazla 2000 karakter olabilir: {key}")
+            raise HTTPException(400, f"A metadata value can be at most 2000 characters: {key}")
         clean[key] = value
     return clean
 
@@ -145,14 +145,14 @@ async def _collection_id(collection_id: UUID | None) -> UUID:
     if collection_id is None:
         return collections.DEFAULT_COLLECTION_ID
     if await collections.get_collection(collection_id) is None:
-        raise HTTPException(404, "Koleksiyon bulunamadı")
+        raise HTTPException(404, "Collection not found")
     return collection_id
 
 
 async def _require(document_id: UUID) -> dict:
     document = await store.get_document(document_id)
     if document is None:
-        raise HTTPException(404, "Belge bulunamadı")
+        raise HTTPException(404, "Document not found")
     return document
 
 
@@ -207,12 +207,12 @@ async def _register_bytes(content: bytes, extension: str, **kwargs) -> dict:
 
 @router.get("")
 async def list_documents(
-    tag: list[str] | None = Query(default=None, description="Etiket; birden çok verilirse hepsini taşıyanlar."),
+    tag: list[str] | None = Query(default=None, description="Tag; if several are given, documents with all of them."),
     collection_id: UUID | None = None,
-    type: list[str] | None = Query(default=None, description="Dosya türü (pdf, html, xlsx...); birden çok olabilir."),
+    type: list[str] | None = Query(default=None, description="File type (pdf, html, xlsx...); can be repeated."),
     status: Literal["processing", "ready", "failed"] | None = None,
     source_type: Literal["file", "url", "text"] | None = None,
-    q: str | None = Query(default=None, max_length=200, description="Belge adında geçen metin."),
+    q: str | None = Query(default=None, max_length=200, description="Text that appears in the document name."),
     sort: SORTS = "created_at",
     order: Literal["asc", "desc"] = "desc",
     limit: int | None = Query(default=None, ge=1, le=500),
@@ -273,8 +273,8 @@ async def upload_documents(
     files: list[UploadFile] = File(...),
     on_duplicate: OnDuplicate = Form(default="return"),
     collection_id: UUID | None = Form(default=None),
-    tags: list[str] | None = Form(default=None, description="Tekrarlanabilir; virgülle ayrılmış da olabilir."),
-    metadata: str | None = Form(default=None, description="JSON nesnesi: {\"anahtar\": \"değer\"}"),
+    tags: list[str] | None = Form(default=None, description="Can be repeated; can also be comma-separated."),
+    metadata: str | None = Form(default=None, description="JSON object: {\"key\": \"value\"}"),
     strategy: Strategy | None = Form(default=None),
     chunk_size: int | None = Form(default=None, ge=chunking.MIN_SIZE, le=chunking.MAX_SIZE),
     chunk_overlap: int | None = Form(default=None, ge=0),
@@ -293,9 +293,9 @@ async def upload_documents(
     try:
         parsed_metadata = json.loads(metadata) if metadata and metadata.strip() else {}
     except ValueError as exc:
-        raise HTTPException(400, f"metadata geçerli bir JSON değil: {exc}") from exc
+        raise HTTPException(400, f"metadata is not valid JSON: {exc}") from exc
     if not isinstance(parsed_metadata, dict):
-        raise HTTPException(400, "metadata bir JSON nesnesi olmalı.")
+        raise HTTPException(400, "metadata must be a JSON object.")
     clean_metadata = _clean_metadata(parsed_metadata)
     clean_tags = _clean_tags(tags)
     target_collection = await _collection_id(collection_id)
@@ -303,10 +303,10 @@ async def upload_documents(
     limit = settings.max_upload_mb * 1024 * 1024
     created = []
     for upload in files:
-        filename = Path(upload.filename or "dosya").name
+        filename = Path(upload.filename or "file").name
         ext = Path(filename).suffix.lower()
         if ext not in SUPPORTED_EXTENSIONS:
-            raise HTTPException(400, f"Desteklenmeyen dosya türü: {filename}")
+            raise HTTPException(400, f"Unsupported file type: {filename}")
 
         document_id = uuid4()
         path = UPLOAD_DIR / f"{document_id}{ext}"
@@ -318,7 +318,7 @@ async def upload_documents(
                 if size > limit:
                     out.close()
                     path.unlink(missing_ok=True)
-                    raise HTTPException(413, f"{filename} {settings.max_upload_mb} MB sınırını aşıyor")
+                    raise HTTPException(413, f"{filename} exceeds the {settings.max_upload_mb} MB limit")
                 digest.update(chunk)
                 out.write(chunk)
 
@@ -345,7 +345,7 @@ def _url_filename(url: str, title: str, extension: str) -> str:
     else:
         parts = urlsplit(url)
         tail = unquote(parts.path.rstrip("/").rsplit("/", 1)[-1])
-        name = store.clean_filename(f"{parts.hostname or 'sayfa'} {tail}".strip())
+        name = store.clean_filename(f"{parts.hostname or 'page'} {tail}".strip())
     return name if name.lower().endswith(extension) else f"{name}{extension}"
 
 
@@ -373,7 +373,7 @@ async def import_url(body: UrlBody):
 
         content, title, text = await asyncio.to_thread(inspect)
         if not text.strip():
-            raise HTTPException(422, "Sayfada metin bulunamadı (içerik JavaScript ile yükleniyor olabilir).")
+            raise HTTPException(422, "No text was found on the page (the content may be loaded with JavaScript).")
 
     filename = store.clean_filename(body.filename) if body.filename else _url_filename(page.url, title, page.extension)
     return await _register_bytes(
@@ -394,14 +394,14 @@ async def import_url(body: UrlBody):
 async def create_from_text(body: TextBody):
     """Creates a document from pasted plain text (or Markdown)."""
     if not body.text.strip():
-        raise HTTPException(400, "Metin boş.")
+        raise HTTPException(400, "The text is empty.")
     chunk_settings = _chunk_settings(body)
     metadata = _clean_metadata(body.metadata)
     tags = _clean_tags(body.tags)
     collection_id = await _collection_id(body.collection_id)
     extension = ".md" if body.format == "markdown" else ".txt"
     first_line = body.text.strip().splitlines()[0].lstrip("# ").strip()
-    name = store.clean_filename(body.title or first_line[:60], "Yapıştırılan metin")
+    name = store.clean_filename(body.title or first_line[:60], "Pasted text")
     filename = name if name.lower().endswith(extension) else f"{name}{extension}"
     return await _register_bytes(
         body.text.encode("utf-8"),
@@ -438,8 +438,8 @@ async def _restart(document_id: UUID, body: ChunkingBody | None, *, allowed: tup
 
 
 _RESTART_ERRORS = {
-    "not_found": (404, "Belge bulunamadı"),
-    "missing_file": (409, "Yüklenen dosya diskte bulunamadı; belgeyi yeniden yükleyin."),
+    "not_found": (404, "Document not found"),
+    "missing_file": (409, "The uploaded file was not found on disk; upload the document again."),
 }
 
 
@@ -462,7 +462,7 @@ async def reindex_document(document_id: UUID, body: ChunkingBody | None = None):
     """Reprocesses the document from its uploaded file with new chunking settings; new chunks replace the old ones."""
     result = await _restart(document_id, body or ChunkingBody(), allowed=("ready", "failed"), reindex=True)
     if result == "busy":
-        raise HTTPException(409, "Belge şu anda işleniyor.")
+        raise HTTPException(409, "The document is being processed.")
     if result != "queued":
         raise HTTPException(*_RESTART_ERRORS[result])
     return await _require(document_id)
@@ -473,7 +473,7 @@ async def retry_document(document_id: UUID):
     """Reprocesses a failed document with the settings it was uploaded with."""
     result = await _restart(document_id, None, allowed=("failed",), reindex=False)
     if result == "busy":
-        raise HTTPException(409, "Yalnızca başarısız (failed) belgeler yeniden denenebilir.")
+        raise HTTPException(409, "Only failed documents can be retried.")
     if result != "queued":
         raise HTTPException(*_RESTART_ERRORS[result])
     return await _require(document_id)
@@ -498,7 +498,7 @@ async def update_document(document_id: UUID, body: DocumentUpdate):
     if "filename" in fields and body.filename is not None:
         name = store.clean_filename(body.filename, "")
         if not name:
-            raise HTTPException(400, "Belge adı boş olamaz.")
+            raise HTTPException(400, "The document name cannot be empty.")
         sets.append("filename = %s")
         params.append(name)
     if "tags" in fields and body.tags is not None:
@@ -521,7 +521,7 @@ async def update_document(document_id: UUID, body: DocumentUpdate):
 async def delete_document(document_id: UUID):
     row = await db.fetch_one("DELETE FROM documents WHERE id = %s RETURNING stored_path", (document_id,))
     if row is None:
-        raise HTTPException(404, "Belge bulunamadı")
+        raise HTTPException(404, "Document not found")
     service.cancel(document_id)
     Path(row["stored_path"]).unlink(missing_ok=True)
 
@@ -533,8 +533,8 @@ async def document_text(document_id: UUID):
     pages = await service.load_pages(document)
     if not pages:
         if document["status"] == "processing":
-            raise HTTPException(409, "Belge henüz işleniyor; metin hazır değil.")
-        raise HTTPException(404, "Bu belge için çıkarılmış metin yok.")
+            raise HTTPException(409, "The document is still being processed; the text is not ready.")
+        raise HTTPException(404, "There is no extracted text for this document.")
     text = chunking.PAGE_SEPARATOR.join(page["content"] for page in pages)
     return {
         "document_id": document_id,
@@ -556,7 +556,7 @@ async def download_file(document_id: UUID):
     stored = await store.get_stored(document_id)
     path = Path(stored["stored_path"])
     if not path.exists():
-        raise HTTPException(404, "Yüklenen dosya diskte bulunamadı.")
+        raise HTTPException(404, "The uploaded file was not found on disk.")
     filename = document["filename"]
     if Path(filename).suffix.lower() != path.suffix.lower():
         filename += path.suffix  # the extension may have been dropped when renaming

@@ -2,7 +2,7 @@
 
 Documents, chunks and collections. Code: `app/routers/documents.py`, `app/routers/chunks.py`,
 `app/routers/collections.py`; business logic in `app/ingest/`. There is no authentication. Error responses have the
-form `{"detail": "..."}` (for validation errors, FastAPI's 422 body: `{"detail": [{loc, msg, type}]}`).
+form `{"detail": "..."}` (for validation errors, FastAPI's 422 body: `{"detail": [{loc, msg, type}]}`). The `detail`, `error` and `stage_detail` texts are in English.
 
 Contents: [Document object](#document-object) · [Listing](#listing-and-filtering) · [Upload](#upload) ·
 [URL](#importing-from-a-url) · [Text](#pasted-text) · [Duplicate detection](#duplicate-detection) ·
@@ -34,7 +34,7 @@ Every endpoint that returns a document gives the same object. The first nine fie
   "source_url": null,
   "content_hash": "e3ce95e3258a97f37f671f33929bfbc1b54af4303946a5be7a7524a5f78d545b",
   "collection_id": "00000000-0000-0000-0000-000000000001",
-  "collection_name": "Varsayılan",
+  "collection_name": "Default",
   "tags": ["İK", "politika"],
   "metadata": {"yazar": "Ayşe Kara", "yıl": 2026},
   "chunking": {"strategy": "markdown", "size": 1200, "overlap": 200, "contextual": false, "semantic_threshold": null},
@@ -53,13 +53,13 @@ Every endpoint that returns a document gives the same object. The first nine fie
 | `page_count` | number of pages / slides / worksheets / EPUB chapters; 1 for types that have no notion of a page |
 | `stage` | `queued`, `extracting`, `ocr`, `chunking`, `embedding`, `writing`, `done`, `failed` |
 | `progress` | 0–100; does not go backwards during one processing pass |
-| `stage_detail` | detail of the stage, text ready to be displayed: `OCR: sayfa 2/3` (page 2/3), `Sayfa 14/120` (page 14/120), `32/87 parça` (32/87 chunks), `48/210 cümle` (48/210 sentences); otherwise `null` |
+| `stage_detail` | detail of the stage, text ready to be displayed: `OCR: page 2/3`, `Page 14/120`, `32/87 chunks`, `48/210 sentences`; otherwise `null` |
 | `file_type` | the extension of the stored file, without the dot: `pdf`, `docx`, `html`, `pptx`, `xlsx`, `csv`, `epub`, `eml`, `md`, `txt`, `png`... |
 | `source_type` | `file` (upload), `url` (from a URL), `text` (pasted text) |
 | `source_url` | for the `url` source, the final address after redirects |
 | `content_hash` | SHA-256 hash of the file content (duplicate detection) |
 | `chunking` | the settings the document's current chunks were produced with; `null` for documents processed in wave 0 (the `.env` values of that time: recursive, 1200/200) |
-| `char_count`, `token_estimate` | the character count and approximate token count of the extracted text (`karakter / 4`, i.e. characters / 4, rounded up). `null` for wave 0 documents until the text is requested for the first time |
+| `char_count`, `token_estimate` | the character count and approximate token count of the extracted text (characters / 4, rounded up). `null` for wave 0 documents until the text is requested for the first time |
 | `reindex_error` | the reason if the last re-index failed. In that case the document **stays `ready` and remains searchable with its old chunks** |
 | `processed_at` | the time of the last successful processing |
 
@@ -86,8 +86,8 @@ A call without parameters is the same as in wave 0: a **flat list** of all docum
 
 The shape of the response depends on the `limit` parameter:
 
-- **Without** `limit`: `[belge, belge, ...]` (a list of document objects; the filters and sorting are still applied).
-- **With** `limit`: `{"items": [belge, ...], "total": 37, "limit": 20, "offset": 0}`; `total` is the total number matching the filters.
+- **Without** `limit`: `[document, document, ...]` (a list of document objects; the filters and sorting are still applied).
+- **With** `limit`: `{"items": [document, ...], "total": 37, "limit": 20, "offset": 0}`; `total` is the total number matching the filters.
 
 ```powershell
 Invoke-RestMethod "http://localhost:8000/api/documents?tag=politika&type=md&status=ready&sort=filename&order=asc&limit=20"
@@ -146,14 +146,16 @@ Supported types and how they are converted to text:
 |---|---|---|
 | PDF | page | text layer; OCR (`tur+eng`) for a page with fewer than 50 characters of text |
 | DOCX | none | paragraphs and table rows (with ` \| `); heading styles are converted to `#` headings |
-| PPTX | slide | `# slayt başlığı` (the slide title), text boxes, tables, `Konuşmacı notu: …` (speaker note) |
-| XLSX | worksheet | `# sayfa adı` (the sheet name), then each row as `Başlık: değer; Başlık: değer` (header: value; the first non-empty row is the header) |
+| PPTX | slide | `# <slide title>`, text boxes, tables, `Konuşmacı notu: …` (the speaker notes) |
+| XLSX | worksheet | `# <sheet name>`, then each row as `Header: value; Header: value` (the first non-empty row is the header; a column without a header is named `Sütun N`, boolean cells are written as `Evet` / `Hayır`) |
 | CSV, TSV | 1 | the same as XLSX; the delimiter (`,` `;` tab `\|`) and the encoding (UTF-8, Windows-1254) are detected automatically |
 | HTML | none | main content (`<main>`, `<article>`…); navigation, footer, sidebar, cookie banner, scripts and styles are dropped; headings `#`, lists `-`, table rows ` \| ` |
 | EPUB | chapter order | each chapter is a page; the table of contents (nav) document is skipped |
-| EML | none | `# konu` (the subject), `Kimden/Kime/Bilgi/Tarih` (From/To/Cc/Date), body (plain text is preferred, otherwise the HTML body), `Ekler: ad1, ad2` (attachments: name1, name2; attachment contents are not processed) |
+| EML | none | `# <subject>`, `Kimden:` / `Kime:` / `Bilgi:` / `Tarih:` lines (From / To / Cc / Date), body (plain text is preferred, otherwise the HTML body), `Ekler: name1, name2` (attachment names; attachment contents are not processed) |
 | MD, TXT | none | as is |
 | Images | none | OCR |
+
+The markers the parsers write into the extracted text (`Konuşmacı notu:`, `Sütun N`, `Evet` / `Hayır`, `Kimden:` / `Kime:` / `Bilgi:` / `Tarih:`, `Ekler:`) are Turkish and are part of the stored text; they were not translated with the interface.
 
 Errors:
 
@@ -162,7 +164,7 @@ Errors:
 | 400 | unsupported extension; invalid `metadata` JSON; invalid tag/metadata; overlap exceeding half of the size |
 | 404 | `collection_id` does not exist |
 | 413 | the file exceeds the `MAX_UPLOAD_MB` (50) limit |
-| 422 | wrong field type or range (e.g. `chunk_size=50`, `strategy=yok`) |
+| 422 | wrong field type or range (e.g. `chunk_size=50`, `strategy=unknown`) |
 
 If a file is rejected in a multi-file request, the files before it remain created (wave 0 behaviour).
 A file whose content cannot be read is accepted with 202, then becomes `status: "failed"` and the reason is written to the `error` field.
@@ -197,13 +199,13 @@ is made to the checked IP, and every step of the redirects goes through the same
 
 | Code | Condition | Example `detail` |
 |---|---|---|
-| 400 | blocked or invalid address (in the first address or in a redirect target) | `İç ağ adreslerine istek atılamaz.` (requests to internal network addresses are not allowed) · `Yalnızca http ve https adresleri kabul edilir.` (only http and https addresses are accepted) |
+| 400 | blocked or invalid address (in the first address or in a redirect target) | `Requests to internal network addresses are not allowed.` · `Only http and https addresses are accepted.` |
 | 404 | `collection_id` does not exist | |
-| 413 | the page exceeds the size limit | `Sayfa 10 MB sınırını aşıyor.` (the page exceeds the 10 MB limit) |
-| 415 | content type not supported | `Desteklenmeyen içerik türü: application/json (…)` (unsupported content type) |
-| 422 | no text on the page | `Sayfada metin bulunamadı (içerik JavaScript ile yükleniyor olabilir).` (no text found on the page; the content may be loaded with JavaScript) |
-| 502 | could not be downloaded (DNS, connection, 4xx/5xx, too many redirects) | `Sayfa indirilemedi: HTTP 404` (the page could not be downloaded) |
-| 504 | time limit exceeded | `Sayfa süre sınırı içinde indirilemedi.` (the page could not be downloaded within the time limit) |
+| 413 | the page exceeds the size limit | `The page exceeds the 10 MB limit.` |
+| 415 | content type not supported | `Unsupported content type: application/json (must be HTML, plain text, Markdown or PDF).` |
+| 422 | no text on the page | `No text was found on the page (the content may be loaded with JavaScript).` |
+| 502 | could not be downloaded (DNS, connection, 4xx/5xx, too many redirects) | `The page could not be downloaded: HTTP 404` |
+| 504 | time limit exceeded | `The page could not be downloaded within the time limit.` |
 
 JavaScript is not executed: no text comes out of pages that build their content in the browser.
 
@@ -226,7 +228,7 @@ On every upload (file, URL, text) the SHA-256 hash of the content is computed. I
 status (regardless of its name and collection):
 
 - `on_duplicate=return` (default): a new document is **not created**; the response returns the existing document with `duplicate: true`,
-  `duplicate_of: <kimlik>` (`<kimlik>` = its ID). The code is still 202. The tags, collection and chunking settings in the request are **not applied** to the
+  `duplicate_of: <id>`. The code is still 202. The tags, collection and chunking settings in the request are **not applied** to the
   existing document.
 - `on_duplicate=allow`: a new document is created (`duplicate: false`).
 
@@ -241,8 +243,8 @@ The same fields are used on upload (form field or JSON) and on re-indexing:
 |---|---|---|
 | `strategy` | `recursive` | see below |
 | `chunk_size` | `CHUNK_SIZE` (1200) | maximum characters per chunk; 100–8000 |
-| `chunk_overlap` | `CHUNK_OVERLAP` (200) | characters shared by neighbouring chunks; between 0 and `chunk_size / 2`. If only `chunk_size` is given, `min(varsayılan, chunk_size / 4)` (`varsayılan` = the default) |
-| `contextual` | `false` | contextual chunk: it is sent to the embedding with the lines `Belge: <ad>` (document: name) and `Başlık: A > B` (heading: A > B) prepended to the chunk text. **The stored text (`content`) and keyword search do not change** |
+| `chunk_overlap` | `CHUNK_OVERLAP` (200) | characters shared by neighbouring chunks; between 0 and `chunk_size / 2`. If only `chunk_size` is given, `min(default overlap, chunk_size / 4)` |
+| `contextual` | `false` | contextual chunk: it is sent to the embedding with the lines `Belge: <document name>` and `Başlık: A > B` (the heading path) prepended to the chunk text; these two markers are Turkish. **The stored text (`content`) and keyword search do not change** |
 | `semantic_threshold` | `null` | `semantic` only: a cosine similarity threshold between 0 and 1; if `null`, the bottom 30% of the document's own distribution |
 
 | Strategy | How it splits | Overlap |
@@ -257,7 +259,7 @@ range of the extracted text and carries `heading_path`, `char_start`, `char_end`
 the headings are written into the text with `#`, the `markdown` strategy and the heading path work for these types too.
 
 `semantic` makes one embedding call per sentence: on long documents the processing time is several times that of
-the other strategies (`stage_detail` in the `chunking` stage: `48/210 cümle`, 48/210 sentences).
+the other strategies (`stage_detail` in the `chunking` stage: `48/210 sentences`).
 
 ## Re-indexing
 
@@ -306,11 +308,10 @@ Processing order and percentages: `queued` (0) → `extracting` / `ocr` (1–30)
 → `writing` (95) → `done` (100). On an error, `stage: "failed"`.
 
 - At most `INGEST_CONCURRENCY` (2) documents are processed at the same time; the rest wait with `stage: "queued"`.
-- For a scanned PDF, OCR advances page by page: `stage: "ocr"`, `stage_detail: "OCR: sayfa 7/40"`.
+- For a scanned PDF, OCR advances page by page: `stage: "ocr"`, `stage_detail: "OCR: page 7/40"`.
 - The UI polls the `GET /api/documents/{id}` (or list) endpoint as long as `status` is `processing`; once a
   second is enough (the record is updated at most once every 0.3 seconds).
-- If the server shuts down during processing the document becomes `failed` (`error`: "Sunucu yeniden başlatıldığı için işlem yarıda
-  kaldı…", "processing was interrupted because the server was restarted…"); for a crashed process this is done once the heartbeat is 90 seconds old.
+- If the server shuts down during processing the document becomes `failed` (`error`: `Processing was interrupted because the server restarted. Start it again with "Retry".`); for a crashed process this is done once the heartbeat is 90 seconds old.
 
 ### `POST /api/documents/{id}/retry`
 
@@ -363,7 +364,7 @@ in the full text. Errors: 404 (the document does not exist or there is no text),
 
 ### `GET /api/documents/{id}/file`
 
-The stored original file (`Content-Disposition: attachment; filename="<belge adı>"`, where `<belge adı>` is the document name). For the URL source, the downloaded page
+The stored original file (`Content-Disposition: attachment; filename="<document name>"`). For the URL source, the downloaded page
 (HTML, UTF-8); for the text source, the pasted text. 404: the document or the file does not exist.
 
 ### `GET /api/documents/{id}/stats`
@@ -383,7 +384,7 @@ The stored original file (`Content-Disposition: attachment; filename="<belge ad�
 - `histogram`: equal-width buckets (a multiple of 50), contiguous from 0 to the longest chunk; empty buckets are returned too.
 - `chunk_char_count`: the total length of the chunks; because of overlap it can be larger than the `char_count` value.
   `overlap_ratio = chunk_char_count / char_count - 1` (`null` if `char_count` is unknown).
-- Token counts are approximate (`karakter / 4`, i.e. characters / 4); a real tokenizer is not run.
+- Token counts are approximate (characters / 4); a real tokenizer is not run.
 
 ## Chunks
 
@@ -433,7 +434,7 @@ For the source viewer: the chunk and the previous/next `neighbors` (0–10, defa
 
 ## Collections
 
-A document is in exactly one collection. The default collection (`is_default: true`, fixed ID
+A document is in exactly one collection. The default collection (named `Default`, `is_default: true`, fixed ID
 `00000000-0000-0000-0000-000000000001`) contains the documents uploaded without choosing a collection and those left over from wave 0;
 it can be renamed but cannot be deleted.
 
@@ -467,7 +468,7 @@ If the collection contains documents, what happens to them must be chosen **expl
 
 | `documents` | Result |
 |---|---|
-| not given | the collection is deleted if it is empty; if it is not empty, **409** (`Koleksiyonda 4 belge var. Belgelere ne olacağını seçin: …`, "the collection has 4 documents; choose what happens to them: …") |
+| not given | the collection is deleted if it is empty; if it is not empty, **409** (`The collection has 4 documents. Choose what happens to them: documents=move (move to another collection) or documents=delete (delete the documents too).`) |
 | `move` | the documents are moved to the `target_collection_id` collection, or to the default if it is not given |
 | `delete` | the documents are deleted **permanently**, together with their chunks and files |
 
@@ -496,9 +497,9 @@ is returned; `RagOptions.document_ids=[]` means "no results" (`None` means "all 
 does not accidentally turn into a search over all documents. To tell whether it exists, use
 `await app.ingest.collections.get_collection(collection_id)` (`None` means it does not exist).
 
-## Database (migration `0020_ingestion.sql`)
+## Database (migrations `0020_ingestion.sql`, `0043_default_collection_english.sql`)
 
-- `collections (id, name, description, is_default, created_at)`.
+- `collections (id, name, description, is_default, created_at)`. `0020` creates the default collection as "Varsayılan"; `0043` renames it to "Default" and translates its description, unless the name or description was edited or a collection called "Default" already exists.
 - `documents`: `collection_id`, `content_hash`, `source_type`, `source_url`, `file_type`, `tags text[]`,
   `metadata jsonb`, `chunking jsonb`, `stage`, `progress`, `stage_detail`, `heartbeat_at`, `char_count`,
   `reindex_error`, `processed_at`, `updated_at` were added.

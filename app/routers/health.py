@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request
 from ..config import settings
 from ..llm import ollama
 
-router = APIRouter(prefix="/api", tags=["durum"])
+router = APIRouter(prefix="/api", tags=["health"])
 
 
 @router.get("/health")

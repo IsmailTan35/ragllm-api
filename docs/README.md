@@ -19,6 +19,8 @@ This folder contains the documentation of the RagLLM backend. For setup and an o
 | [evaluation-runs/baseline-60.md](evaluation-runs/baseline-60.md) | Raw report of the baseline run: question-by-question results and the generated answers | When looking at why a single question came out wrong |
 | [evaluation-runs/grid-mode-topk.md](evaluation-runs/grid-mode-topk.md) | Raw table of the mode × `top_k` experiment grid | When verifying the source of the table in the baseline |
 
+The files under `evaluation-runs/` are raw historical output and are not edited. They were produced before the report labels and command-line output became English, so their headings and labels are Turkish (`İsabet@1` = Hit@1, `Doğruluk` = Correctness, `Hakem` = Judge) and their numbers use a decimal comma and `%96` style. Reports generated today have English labels, a decimal point and `96%` style.
+
 The two measurement documents were produced with different scripts and count hits differently. `evaluation-baseline.md` (`scripts/eval.py`) accepts all of the expected documents in multi-document questions; `retrieval-experiments.md` (`scripts/bench_retrieval.py`) looks at a single expected document for each question. The default hybrid shows 50/52 in one and 44/52 in the other; this difference in counting is one of the reasons (the two measurements were taken at different times, and the difference was not fully broken down). Compare each document's tables within that document.
 
 ## API

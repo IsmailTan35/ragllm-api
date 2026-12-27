@@ -13,7 +13,7 @@ from ..llm import ollama
 from ..rag import prompts
 from . import _settings_store as store
 
-router = APIRouter(prefix="/api/settings", tags=["ayarlar"])
+router = APIRouter(prefix="/api/settings", tags=["settings"])
 
 
 async def _current() -> dict[str, Any]:
@@ -52,8 +52,8 @@ async def get_templates():
     return [{"name": name, "reminder": None, **template} for name, template in prompts.TEMPLATES.items()] + [
         {
             "name": prompts.CUSTOM_TEMPLATE,
-            "title": "Kullanıcı tanımlı",
-            "description": "generation.custom_system_prompt alanındaki metin kullanılır.",
+            "title": "Custom",
+            "description": "The text in generation.custom_system_prompt is used.",
             "prompt": None,
             "reminder": None,
         }
@@ -67,9 +67,9 @@ async def check_chat_model(name: str) -> dict | None:
     except ollama.OllamaError:
         return None
     if model is None:
-        raise HTTPException(422, f'"{name}" modeli Ollama\'da indirilmemiş. Önce POST /api/models/pull ile indirin.')
+        raise HTTPException(422, f'Model "{name}" is not downloaded. Pull it first with POST /api/models/pull.')
     if model["kind"] != "chat":
-        raise HTTPException(422, f'"{name}" bir embedding modelidir; cevap modeli olarak kullanılamaz.')
+        raise HTTPException(422, f'"{name}" is an embedding model; it cannot be used as the answer model.')
     return model
 
 
@@ -82,14 +82,14 @@ async def put_settings(body: dict[str, dict[str, Any]] = Body(...)):
     unknown = set(body) - set(store.SECTIONS)
     if unknown:
         valid = ", ".join(store.SECTIONS)
-        raise HTTPException(422, f"Bilinmeyen bölüm: {', '.join(sorted(unknown))} (geçerli: {valid})")
+        raise HTTPException(422, f"Unknown section: {', '.join(sorted(unknown))} (valid: {valid})")
     overrides = await store.load_overrides()
     updated: dict[str, dict[str, Any]] = {}
     for section, patch in body.items():
         model: type[BaseModel] = store.SECTIONS[section]
         extra = set(patch) - set(model.model_fields)
         if extra:
-            raise HTTPException(422, f"{section}: bilinmeyen alan: {', '.join(sorted(extra))}")
+            raise HTTPException(422, f"{section}: unknown field: {', '.join(sorted(extra))}")
         merged = {**overrides[section], **patch}
         merged = {key: value for key, value in merged.items() if value is not None}
         try:
@@ -118,11 +118,11 @@ async def reset_settings(body: ResetRequest | None = None):
     body = body or ResetRequest()
     if body.section is None:
         if body.keys:
-            raise HTTPException(422, "keys verildiğinde section da verilmelidir")
+            raise HTTPException(422, "section must be given when keys is given")
         await db.execute("DELETE FROM app_settings")
         return await _current()
     if body.section not in store.SECTIONS:
-        raise HTTPException(422, f"Bilinmeyen bölüm: {body.section}")
+        raise HTTPException(422, f"Unknown section: {body.section}")
     if body.keys:
         overrides = await store.load_overrides()
         remaining = {k: v for k, v in overrides[body.section].items() if k not in set(body.keys)}

@@ -74,11 +74,11 @@ def discover(directory: Path = MIGRATIONS_DIR) -> list[Migration]:
     for path in sorted(directory.glob("*.sql")):
         match = FILENAME_RE.match(path.name)
         if match is None:
-            raise MigrationError(f"Geçersiz migration dosya adı: {path.name} (beklenen: NNNN_ad.sql)")
+            raise MigrationError(f"Invalid migration file name: {path.name} (expected: NNNN_name.sql)")
         version = int(match.group(1))
         if version in found:
             raise MigrationError(
-                f"Aynı migration numarası iki dosyada: {found[version].filename} ve {path.name}"
+                f"The same migration number is used by two files: {found[version].filename} and {path.name}"
             )
         found[version] = Migration(version, match.group(2), path)
     return [found[v] for v in sorted(found)]
@@ -106,8 +106,8 @@ async def apply_pending(conn: AsyncConnection, directory: Path = MIGRATIONS_DIR)
             old = recorded.get(migration.version)
             if old is not None and old != migration.checksum():
                 log.warning(
-                    "%s uygulandıktan sonra değiştirilmiş; yeniden çalıştırılmayacak. "
-                    "Değişiklik için yeni bir migration dosyası açın.",
+                    "%s was changed after it was applied; it will not be run again. "
+                    "Add a new migration file for the change.",
                     migration.filename,
                 )
 
@@ -120,8 +120,8 @@ async def apply_pending(conn: AsyncConnection, directory: Path = MIGRATIONS_DIR)
                         (migration.version, migration.name, migration.checksum()),
                     )
             except Exception as exc:
-                raise MigrationError(f"{migration.filename} uygulanamadı: {exc}") from exc
-            log.info("Migration uygulandı: %s", migration.filename)
+                raise MigrationError(f"Could not apply {migration.filename}: {exc}") from exc
+            log.info("Applied migration: %s", migration.filename)
             applied_names.append(migration.filename)
     finally:
         await conn.execute("SELECT pg_advisory_unlock(%s)", (ADVISORY_LOCK_KEY,))

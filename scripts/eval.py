@@ -8,7 +8,7 @@ The old usage (search only; the LLM is not called) works unchanged:
     ... | docker compose exec -T backend python -m scripts.eval --mode vector --top-k 3
 
 New flags:
-    --option ANAHTAR=DEĞER   any RagOptions field (repeatable): --option rerank=true
+    --option KEY=VALUE       any RagOptions field (repeatable): --option rerank=true
     --answers                generate answers too; measure correctness, faithfulness, citation, abstention,
                              language (LLM; slow)
     --no-judge               do not run the LLM judge (rule-based checks only)
@@ -16,7 +16,7 @@ New flags:
     --limit N                only the first N questions
     --types a,b              only questions of these types
     --scope                  limit the search to the expected documents in the input (if the database has others)
-    --grid ANAHTAR=D1,D2     experiment matrix (repeatable): --grid mode=hybrid,vector --grid top_k=3,6
+    --grid KEY=V1,V2         experiment matrix (repeatable): --grid mode=hybrid,vector --grid top_k=3,6
     --save                   save the results to the database (visible and comparable through the API)
     --name NAME              name of the saved run/experiment
     --dataset NAME           when saving, import the questions as a dataset with this name (default: stdin)
@@ -24,7 +24,7 @@ New flags:
     --judge-check            measure the judge's agreement with the hand-labelled examples on stdin
                              (eval/judge-calibration.jsonl)
 
-The last four lines of the text output are always the `Mod`, `Soru sayısı`, `İsabet@K`, `MRR` fields.
+The last four lines of the text output are always the `Mode`, `Questions`, `Hit@K`, `MRR` fields.
 The script runs the same pipeline as chat (`app.rag.pipeline`); the measurement logic is under `app/evaluation/`.
 """
 
@@ -43,7 +43,7 @@ from app.rag import pipeline, retrieval
 def _key_value(text: str) -> tuple[str, str]:
     key, sep, value = text.partition("=")
     if not sep or not key.strip():
-        raise argparse.ArgumentTypeError(f"ANAHTAR=DEĞER bekleniyor: {text!r}")
+        raise argparse.ArgumentTypeError(f"expected KEY=VALUE: {text!r}")
     return key.strip(), value.strip()
 
 
@@ -56,33 +56,33 @@ def parse_value(text: str) -> Any:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Arama ve cevap değerlendirmesi (sorular stdin'den okunur).")
-    parser.add_argument("--mode", choices=retrieval.MODES, default="hybrid", help="arama modu")
-    parser.add_argument("--top-k", type=int, default=None, help="bakılan sonuç sayısı (varsayılan: TOP_K)")
+    parser = argparse.ArgumentParser(description="Search and answer evaluation (questions are read from stdin).")
+    parser.add_argument("--mode", choices=retrieval.MODES, default="hybrid", help="search mode")
+    parser.add_argument("--top-k", type=int, default=None, help="number of results looked at (default: TOP_K)")
     parser.add_argument(
-        "--option", action="append", type=_key_value, default=[], metavar="ANAHTAR=DEĞER", help="RagOptions alanı"
+        "--option", action="append", type=_key_value, default=[], metavar="KEY=VALUE", help="RagOptions field"
     )
-    parser.add_argument("--answers", action="store_true", help="cevap üret ve cevap kalitesini ölç")
-    parser.add_argument("--no-judge", action="store_true", help="LLM hakemini çalıştırma")
-    parser.add_argument("--judge-model", default=None, help="hakem modeli (varsayılan: LLM_MODEL)")
-    parser.add_argument("--limit", type=int, default=None, help="yalnızca ilk N soru")
-    parser.add_argument("--types", default=None, help="virgülle ayrılmış soru türleri")
+    parser.add_argument("--answers", action="store_true", help="generate answers and measure answer quality")
+    parser.add_argument("--no-judge", action="store_true", help="do not run the LLM judge")
+    parser.add_argument("--judge-model", default=None, help="judge model (default: LLM_MODEL)")
+    parser.add_argument("--limit", type=int, default=None, help="only the first N questions")
+    parser.add_argument("--types", default=None, help="comma-separated question types")
     parser.add_argument(
-        "--grid", action="append", type=_key_value, default=[], metavar="ANAHTAR=D1,D2", help="deney matrisi ekseni"
+        "--grid", action="append", type=_key_value, default=[], metavar="KEY=V1,V2", help="experiment matrix axis"
     )
     parser.add_argument(
-        "--scope", action="store_true", help="aramayı girdideki beklenen belgelerle sınırla (document_ids)"
+        "--scope", action="store_true", help="limit the search to the expected documents in the input (document_ids)"
     )
-    parser.add_argument("--save", action="store_true", help="sonuçları veritabanına kaydet")
-    parser.add_argument("--name", default=None, help="kaydedilen çalıştırmanın adı")
-    parser.add_argument("--dataset", default=None, help="kaydederken kullanılacak veri kümesi adı")
-    parser.add_argument("--format", choices=("text", "json", "markdown"), default="text", help="çıktı biçimi")
-    parser.add_argument("--judge-check", action="store_true", help="hakem güvenilirlik sınaması")
+    parser.add_argument("--save", action="store_true", help="save the results to the database")
+    parser.add_argument("--name", default=None, help="name of the saved run")
+    parser.add_argument("--dataset", default=None, help="dataset name to use when saving")
+    parser.add_argument("--format", choices=("text", "json", "markdown"), default="text", help="output format")
+    parser.add_argument("--judge-check", action="store_true", help="judge reliability check")
     args = parser.parse_args(argv)
     if args.top_k is not None and not 1 <= args.top_k <= 50:
-        parser.error("--top-k 1 ile 50 arasında olmalı")
+        parser.error("--top-k must be between 1 and 50")
     if args.limit is not None and args.limit < 1:
-        parser.error("--limit en az 1 olmalı")
+        parser.error("--limit must be at least 1")
     return args
 
 
@@ -145,19 +145,19 @@ def run_config(args: argparse.Namespace) -> runner.RunConfig:
 
 def status_text(result: dict) -> str:
     if result.get("error"):
-        return "HATA"
+        return "ERROR"
     if result.get("retrieval") is None:
-        return "cevapsız" if not (result.get("question_data") or {}).get("answerable", True) else "ölçülmedi"
+        return "unanswerable" if not (result.get("question_data") or {}).get("answerable", True) else "not measured"
     rank = result["retrieval"]["rank"]
-    return f"sıra {rank}" if rank else "BULUNAMADI"
+    return f"rank {rank}" if rank else "NOT FOUND"
 
 
 def print_result(result: dict) -> None:
-    line = f"[{status_text(result):>11}]"
+    line = f"[{status_text(result):>12}]"
     answer_metrics = result.get("answer_metrics")
     if answer_metrics:
-        mark = {True: "doğru", False: "YANLIŞ", None: "?"}[answer_metrics.get("correct")]
-        line += f" [{mark:>6}]"
+        mark = {True: "correct", False: "WRONG", None: "?"}[answer_metrics.get("correct")]
+        line += f" [{mark:>7}]"
     line += f" {result['question']}"
     tags = result.get("error_tags")
     if tags:
@@ -170,61 +170,61 @@ def _line(label: str, value: str) -> None:
 
 
 def print_summary(summary: dict, options: pipeline.RagOptions, results: list[dict]) -> None:
-    """Detailed summary; the last four lines are the old script's fields (Mod, Soru sayısı, İsabet@K, MRR)."""
+    """Detailed summary; the last four lines are the old script's fields (Mode, Questions, Hit@K, MRR)."""
     retrieval_summary = summary.get("retrieval") or {}
     answers = summary.get("answers")
     k = options.top_k
     print()
     if retrieval_summary:
-        for key, label in (("hit_at_1", "İsabet@1"), ("hit_at_3", "İsabet@3")):
+        for key, label in (("hit_at_1", "Hit@1"), ("hit_at_3", "Hit@3")):
             _line(label, report.rate(retrieval_summary.get(key)))
-        _line("nDCG", report.num(retrieval_summary.get("ndcg")).replace(",", "."))
-        _line("Recall", report.num(retrieval_summary.get("recall")).replace(",", "."))
-        _line("Bağlam tam", report.rate(retrieval_summary.get("context_has_answer")))
+        _line("nDCG", report.num(retrieval_summary.get("ndcg")))
+        _line("Recall", report.num(retrieval_summary.get("recall")))
+        _line("Context complete", report.rate(retrieval_summary.get("context_has_answer")))
     skipped = sum(1 for r in results if r.get("retrieval") is None and not r.get("error"))
     if skipped:
-        _line("Arama ölçülmeyen", f"{skipped} (beklenen belgesi olmayan / cevapsız soru)")
+        _line("Search unmeasured", f"{skipped} (questions with no expected document / unanswerable)")
     if summary.get("failed"):
-        _line("Hata veren soru", str(summary["failed"]))
+        _line("Failed questions", str(summary["failed"]))
     if answers:
         print()
         for key, label in report.ANSWER_ROWS:
             if answers.get(key) is not None:
-                print(f"{label:<45}: {report.rate(answers[key])}")
+                print(f"{label:<56}: {report.rate(answers[key])}")
         print(
-            f"{'Bağlam doğru, cevap yanlış':<45}: "
+            f"{'Context correct, answer wrong':<56}: "
             f"{answers['retrieval_ok_answer_wrong']}/{answers['retrieval_ok']}"
         )
     if len(summary.get("by_type") or {}) > 1:
         print()
-        print("Soru türüne göre (İsabet@1 | İsabet@K | MRR | doğruluk):")
+        print("By question type (Hit@1 | Hit@K | MRR | correctness):")
         for name, section in summary["by_type"].items():
             r, a = section.get("retrieval") or {}, section.get("answers") or {}
             print(
                 f"  {name:<14} n={section['count']:<3} {report.rate(r.get('hit_at_1')):<14} "
-                f"{report.rate(r.get('hit_at_k')):<14} {report.num(r.get('mrr')).replace(',', '.'):<6} "
+                f"{report.rate(r.get('hit_at_k')):<14} {report.num(r.get('mrr')):<6} "
                 f"{report.rate(a.get('accuracy'))}"
             )
     latency = summary.get("latency") or {}
     if latency:
         print()
-        print("Aşama süreleri (ms, p50 / p95):")
+        print("Stage timings (ms, p50 / p95):")
         for key, value in latency.items():
             print(f"  {key:<24} {value['p50']:>9.1f} / {value['p95']:>9.1f}")
     if summary.get("errors"):
         print()
-        print("Hata türleri: " + ", ".join(f"{tag}={count}" for tag, count in summary["errors"].items()))
+        print("Error types: " + ", ".join(f"{tag}={count}" for tag, count in summary["errors"].items()))
     for note, count in (summary.get("pipeline_notes") or {}).items():
-        print(f"Hat notu ({count} soru): {note}")
+        print(f"Pipeline note ({count} questions): {note}")
 
     measured = [r["retrieval"]["rank"] for r in results if r.get("retrieval") is not None]
     total = len(measured)
     hits_at_k, mrr = summarize(measured)
     print()
-    print(f"Mod               : {options.mode}")
-    print(f"Soru sayısı       : {total}")
+    print(f"Mode              : {options.mode}")
+    print(f"Questions         : {total}")
     share = f" ({hits_at_k / total:.0%})" if total else ""
-    print(f"İsabet@{k:<2}         : {hits_at_k}/{total}{share}")
+    print(f"Hit@{k:<2}            : {hits_at_k}/{total}{share}")
     print(f"MRR               : {mrr:.3f}")
 
 
@@ -293,7 +293,7 @@ async def run_one(
     summary = runner.summarize(results, options)
     fingerprint = metrics.retrieval_fingerprint(results)
     if results and all(r.get("error") for r in results):
-        status, error = "failed", f"Tüm sorular hata verdi. İlk hata: {results[0]['error']}"
+        status, error = "failed", f"All questions failed. First error: {results[0]['error']}"
     if run_id is not None:
         await store.finish_run(run_id, status, summary, fingerprint, error)
         run = await store.get_run(run_id)
@@ -315,7 +315,7 @@ async def run_one(
 
 
 async def ensure_dataset(name: str, cases: list[dict]) -> dict:
-    await store.save_dataset(name, "scripts/eval.py ile içe aktarıldı", cases, replace=True)
+    await store.save_dataset(name, "imported with scripts/eval.py", cases, replace=True)
     return await store.get_dataset_by_name(name)
 
 
@@ -325,26 +325,26 @@ async def judge_check(lines: list[str], model: str | None, fmt: str) -> None:
     if fmt == "json":
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
-    print(f"Hakem modeli: {result['model']}, örnek sayısı: {len(items)}")
+    print(f"Judge model: {result['model']}, examples: {len(items)}")
     for key, label in (
-        ("correctness", "Doğruluk (4 sınıf)"),
-        ("correctness_binary", "Doğruluk (doğru / doğru değil)"),
-        ("faithfulness", "Sadakat (3 sınıf)"),
-        ("faithfulness_binary", "Sadakat (sadık / sadık değil)"),
+        ("correctness", "Correctness (4 classes)"),
+        ("correctness_binary", "Correctness (correct / not correct)"),
+        ("faithfulness", "Faithfulness (3 classes)"),
+        ("faithfulness_binary", "Faithfulness (faithful / not faithful)"),
     ):
         section = result[key]
         if not section["n"]:
             continue
-        print(f"{label:<32}: uyum {section['agreement']:.0%} (n={section['n']}), kappa {section['kappa']:.2f}")
+        print(f"{label:<38}: agreement {section['agreement']:.0%} (n={section['n']}), kappa {section['kappa']:.2f}")
         for human, row in sorted(section["confusion"].items()):
-            print(f"    insan={human:<11} hakem: " + ", ".join(f"{m}={n}" for m, n in sorted(row.items())))
+            print(f"    human={human:<11} judge: " + ", ".join(f"{m}={n}" for m, n in sorted(row.items())))
     print()
-    print("Uyuşmayan örnekler:")
+    print("Disagreements:")
     for detail in result["details"]:
         for key in ("correctness", "faithfulness"):
             item = detail.get(key)
             if item and item["human"] != item["judge"]:
-                print(f"  [{detail.get('id')}] {key}: insan={item['human']} hakem={item['judge']}: {item['reason']}")
+                print(f"  [{detail.get('id')}] {key}: human={item['human']} judge={item['judge']}: {item['reason']}")
 
 
 async def main() -> None:
@@ -353,7 +353,7 @@ async def main() -> None:
     sys.stdout.reconfigure(encoding="utf-8")
     lines = [line for line in sys.stdin if line.strip()]
     if not lines:
-        print("Soru bulunamadı. Girdiyi stdin üzerinden verin.")
+        print("No questions found. Provide the input on stdin.")
         return
 
     if args.judge_check:
@@ -366,11 +366,11 @@ async def main() -> None:
     try:
         cases = dataset.parse_jsonl("".join(lines))
     except dataset.DatasetError as exc:
-        sys.exit(f"Girdi hatalı: {exc}")
+        sys.exit(f"Invalid input: {exc}")
     config = run_config(args)
     selected = runner.select_cases(cases, config)
     if not selected:
-        sys.exit("Seçime uyan soru yok.")
+        sys.exit("No questions match the selection.")
     verbose = args.format == "text"
 
     await db.init()
@@ -400,7 +400,7 @@ async def main() -> None:
             print(report.run_report(run, results))
         else:
             if run.get("id"):
-                print(f"\nKaydedildi: çalıştırma {run['id']}")
+                print(f"\nSaved: run {run['id']}")
             print_summary(run["metrics"], options, results)
     finally:
         await judge.aclose()
@@ -432,7 +432,7 @@ async def run_matrix(
     for position, entry in enumerate(entries, start=1):
         if entry["options"] is None:
             if verbose:
-                print(f"\n== [{position}/{len(entries)}] {entry['label']}: ATLANDI: {entry['skip_reason']}", flush=True)
+                print(f"\n== [{position}/{len(entries)}] {entry['label']}: SKIPPED: {entry['skip_reason']}", flush=True)
             if experiment is not None:
                 run = await store.create_run(
                     name=entry["label"],
@@ -483,7 +483,7 @@ async def run_matrix(
         return
     print()
     if experiment is not None:
-        print(f"Kaydedildi: deney {experiment['id']}\n")
+        print(f"Saved: experiment {experiment['id']}\n")
     print("\n".join(report.experiment_table(rows)))
 
 

@@ -2,7 +2,7 @@
 
 This document describes all endpoints of the chat/product area: the chat stream, conversation operations, runtime settings, model management, feedback, statistics and traces. The base address is `http://localhost:8000`. There is no authentication. Bodies are JSON; timestamps are ISO 8601 (UTC).
 
-Error responses are in FastAPI format: `{"detail": "..."}`. On the model endpoints `detail` is an object: `{"message": "...", "code": "..."}`. Validation errors return 422.
+Error responses are in FastAPI format: `{"detail": "..."}`. On the model endpoints `detail` is an object: `{"message": "...", "code": "..."}`. Validation errors return 422. Error messages, warning texts and labels returned by the API are in English.
 
 Contents: [Chat stream](#chat-stream) · [NDJSON events](#ndjson-events) · [Option layers](#option-layers) · [Conversations](#conversations) · [Settings](#runtime-settings) · [Models](#models) · [Feedback](#feedback) · [Statistics](#statistics) · [Traces](#traces)
 
@@ -53,7 +53,7 @@ Errors: 404 conversation not found; 422 invalid field (including an unknown `opt
 | `fidelity_reminder` | `true` | A "reproduce numbers and codes exactly as they appear in the context" reminder is added to the question. |
 | `no_answer_mode` | `llm` | `skip`: if there are no chunks, or the best vector similarity is below `min_vector_score`, a canned "not found" answer is returned without calling the LLM. |
 | `min_vector_score` | none | Threshold for `skip` mode (0–1, cosine similarity). In `keyword` mode there is no vector score, so only the "no chunks at all" rule applies. |
-| `no_answer_text` | none | Text of the canned answer. If empty, a Turkish or English text depending on the language of the question. |
+| `no_answer_text` | none | Text of the canned answer. If empty, it depends on the language of the question: `Bu bilgi yüklenen belgelerde bulunmuyor.` for a Turkish question, `This information is not available in the uploaded documents.` for an English one. |
 | `verify_citations` | `true` | The `[n]` markers in the answer are extracted. |
 | `numeric_check` | `true` | The numbers and codes in the answer are looked up in the chunks. |
 | `followups` | `false` | Follow-up questions are generated after the answer (an extra LLM call, `followups` event). |
@@ -130,7 +130,7 @@ Example stream (abbreviated):
 Behaviour notes:
 
 - **If the connection drops**, generation stops and the answer up to that point is saved with `meta.interrupted: "client_disconnected"`; the trace is saved as well.
-- **The numeric check** only looks at the question "does this value appear anywhere in the chunks or in the question". It cannot catch a correct number being attributed to the wrong thing (4 months instead of 14 months). Differences in decimal and thousands separators (`1.200` = `1200`, `0,3` = `0.3`) and small numbers written out in words in the context (`iki` = `2`; "iki" is Turkish for "two") are treated as equal.
+- **The numeric check** only looks at the question "does this value appear anywhere in the chunks or in the question". It cannot catch a correct number being attributed to the wrong thing (4 months instead of 14 months). Differences in decimal and thousands separators (`1.200` = `1200`, `0,3` = `0.3`) and small numbers written out in words in the context (`iki` or `two` = `2`; Turkish and English number words are recognised) are treated as equal.
 - **The context budget** is an estimate (3 characters ≈ 1 token). Chunks that do not fit are dropped from the end; the trace's `hits` field keeps all chunks that retrieval found, and `extra.generation.context` shows the ones given to the model.
 
 ## Option layers
@@ -223,7 +223,7 @@ Generates a short title from the first user message with the LLM and saves it. R
 
 ### `GET /api/conversations/{id}/export?format=markdown|json&download=true`
 
-- `markdown` (default, `text/markdown`): title, each message as a section, and under assistant messages the source list (`[1] dosya, sayfa 3 (atıf yapıldı): "alıntı…"`, i.e. "[1] file, page 3 (cited): "quote…""), warnings, the interruption note and feedback.
+- `markdown` (default, `text/markdown`): title, each message as a section, and under assistant messages the source list (`[1] file.md, page 3 (cited): "start of the chunk…"`), warnings, the interruption note and feedback.
 - `json`: `{format: "ragllm.conversation", version: 1, exported_at, conversation: {...}, messages: [{id, role, content, created_at, sources, meta, feedback}]}`.
 - If `download=true`, `Content-Disposition: attachment` is added.
 
@@ -276,10 +276,10 @@ The UI form is generated from this. Every field added to `RagOptions` appears au
 
 ```json
 {"sections": [{
-  "name": "rag", "title": "Arama", "request_field": "options",
+  "name": "rag", "title": "Search", "request_field": "options",
   "fields": [
     {"name": "mode", "type": "string", "nullable": false, "default": "hybrid",
-     "description": "Arama modu: …", "enum": ["hybrid", "vector", "keyword"]},
+     "description": "Search mode: …", "enum": ["hybrid", "vector", "keyword"]},
     {"name": "top_k", "type": "integer", "nullable": true, "default": 6, "description": "…", "minimum": 1, "maximum": 50},
     {"name": "model", "type": "string", "nullable": true, "default": "gemma3:4b", "description": "…", "widget": "model"}
   ]
@@ -310,7 +310,7 @@ Built-in templates: `[{name, title, description, prompt, reminder}]`. `reminder`
   "embedding": ["bge-m3:latest"],
   "defaults": {"chat_model": "gemma3:4b", "chat_model_source": "env", "env_chat_model": "gemma3:4b",
                "embedding_model": "bge-m3", "embedding_dim": 1024, "embedding_locked": true,
-               "embedding_locked_reason": "Embedding modeli bu uç noktadan değiştirilemez. …"},
+               "embedding_locked_reason": "The embedding model cannot be changed from this endpoint. …"},
   "gpu_vram_bytes": 12884901888,
   "loaded_vram_bytes": 3676345943,
   "generation_queue": {"active": 0, "waiting": 0, "limit": 2}
@@ -359,11 +359,11 @@ Response: `{"deleted": "gemma3:270m", "freed_bytes": 291554930}`. Errors: 409 `e
 {"rating": "down", "reason": "wrong_info", "comment": "14 ay olmalıydı"}
 ```
 
-`rating`: `up` or `down`. `reason` (optional): `wrong_info` (wrong information), `incomplete` (incomplete), `wrong_source` (wrong source), `irrelevant` (irrelevant), `other`. `comment` is at most 2000 characters. There is a single record per message; resubmitting updates it. The record is linked to the trace that produced the answer (`trace_id`).
+`rating`: `up` or `down`. `reason` (optional): `wrong_info`, `incomplete`, `wrong_source`, `irrelevant`, `other`. `comment` is at most 2000 characters. There is a single record per message; resubmitting updates it. The record is linked to the trace that produced the answer (`trace_id`).
 
 Response: `{id, message_id, trace_id, rating, reason, comment, created_at, updated_at}`. Errors: 404 message not found, 409 user message, 422 invalid reason.
 
-`GET /api/messages/{message_id}/feedback` returns the record (404 if there is none). `DELETE` deletes it (204). `GET /api/feedback/reasons` gives the reason labels and their Turkish names: `[{value, label}]`.
+`GET /api/messages/{message_id}/feedback` returns the record (404 if there is none). `DELETE` deletes it (204). `GET /api/feedback/reasons` gives the reason values and their display labels as `[{value, label}]`: `Wrong information`, `Incomplete`, `Wrong source`, `Irrelevant`, `Other`.
 
 ### `GET /api/feedback?rating=down&reason=&limit=20&offset=0`
 
@@ -376,7 +376,7 @@ Response: `{id, message_id, trace_id, rating, reason, comment, created_at, updat
   "question": "XR-2040'ın pilleri kaç ay dayanır?", "search_query": "XR-2040'ın pilleri kaç ay dayanır?",
   "answer": "…", "model": "gemma3:4b", "options": {…}, "warnings": [],
   "chunks": [{"n": 1, "chunk_id": 49, "document_id": "…", "filename": "xr-2040-teknik-ozellikler.md",
-              "page": null, "score": 0.4333, "used": true, "content": "parçanın tam metni"}]
+              "page": null, "score": 0.4333, "used": true, "content": "…full text of the chunk…"}]
 }], "total": 1, "limit": 20, "offset": 0}
 ```
 

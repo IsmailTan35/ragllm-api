@@ -40,67 +40,71 @@ class GenerationOptions(BaseModel):
 
     template: TemplateName = Field(
         default="default",
-        description="Sistem istemi şablonu: default (kısa ve net), concise (en fazla iki cümle), detailed "
-        "(ayrıntılı açıklama), bullets (madde madde), quotes (yalnızca alıntı), custom (kendi isteminiz).",
+        description="System prompt template: default (short and clear), concise (at most two sentences), detailed "
+        "(detailed explanation), bullets (bullet points), quotes (quotes only), custom (your own prompt).",
     )
     custom_system_prompt: str | None = Field(
         default=None,
         max_length=8000,
-        description="template=custom iken kullanılan sistem istemi. Kaynak numarası ([1]) kuralını kendiniz "
-        "yazmazsanız kaynak doğrulama boş döner.",
+        description="System prompt used when template=custom. If you do not write the source number ([1]) rule "
+        "yourself, citation verification returns nothing.",
     )
     num_ctx: int | None = Field(
         default=None,
         ge=1024,
         le=131072,
-        description="Modelin bağlam penceresi (token). Boşsa LLM_NUM_CTX. Büyütmek VRAM kullanımını artırır.",
+        description="Context window of the model (tokens). LLM_NUM_CTX if empty. Raising it increases VRAM use.",
     )
     max_tokens: int | None = Field(
-        default=None, ge=16, le=8192, description="Cevabın en fazla token sayısı. Boşsa sınır yok."
+        default=None, ge=16, le=8192, description="Maximum number of tokens in the answer. No limit if empty."
     )
     top_p: float | None = Field(
-        default=None, gt=0, le=1, description="Çekirdek örnekleme (top_p). Boşsa modelin varsayılanı."
+        default=None, gt=0, le=1, description="Nucleus sampling (top_p). The model default if empty."
     )
-    seed: int | None = Field(default=None, ge=0, description="Sabit tohum; aynı istekte aynı cevabı almak için.")
+    seed: int | None = Field(default=None, ge=0, description="Fixed seed; to get the same answer for the same request.")
     history_messages: int = Field(
-        default=6, ge=0, le=40, description="Modele ve sorgu yeniden yazmaya verilen önceki mesaj sayısı."
+        default=6, ge=0, le=40, description="Number of previous messages given to the model and to query rewriting."
     )
     summarize_history: bool = Field(
         default=True,
-        description="Pencerenin dışında kalan eski mesajlar LLM ile özetlenir ve sistem istemine eklenir.",
+        description="Older messages outside the window are summarized by the LLM and added to the system prompt.",
     )
     language_reminder: bool = Field(
-        default=True, description="Soruya 'sorunun dilinde cevap ver' hatırlatması eklenir."
+        default=True, description="Adds an 'answer in the language of the question' reminder to the question."
     )
     fidelity_reminder: bool = Field(
-        default=True, description="Soruya 'sayıları ve kodları bağlamdaki gibi aynen aktar' hatırlatması eklenir."
+        default=True, description="Adds a 'copy numbers and codes exactly as in the context' reminder to the question."
     )
     no_answer_mode: Literal["llm", "skip"] = Field(
         default="llm",
-        description="llm: parça bulunmasa da model cevaplar (bugünkü davranış). skip: parça yoksa ya da en iyi "
-        "vektör benzerliği min_vector_score altındaysa LLM çağrılmadan 'bulunamadı' cevabı verilir.",
+        description="llm: the model answers even if no chunk is found (current behaviour). skip: if there is no chunk "
+        "or the best vector similarity is below min_vector_score, the 'not found' answer is given without calling "
+        "the LLM.",
     )
     min_vector_score: float | None = Field(
         default=None,
         ge=0,
         le=1,
-        description="no_answer_mode=skip için eşik: en iyi parçanın kosinüs benzerliği (vector_score) bunun "
-        "altındaysa 'bulunamadı'. keyword modunda vektör puanı olmadığından yalnızca 'hiç parça yok' kuralı işler.",
+        description="Threshold for no_answer_mode=skip: 'not found' if the cosine similarity of the best chunk "
+        "(vector_score) is below it. Keyword mode has no vector score, so only the 'no chunk at all' rule applies.",
     )
     no_answer_text: str | None = Field(
-        default=None, max_length=500, description="'Bulunamadı' cevabının metni. Boşsa sorunun diline göre hazır metin."
+        default=None,
+        max_length=500,
+        description="Text of the 'not found' answer. If empty, a stock text in the language of the question.",
     )
     verify_citations: bool = Field(
-        default=True, description="Cevaptaki [n] işaretleri ayıklanır; kullanılan ve geçersiz numaralar döner."
+        default=True, description="The [n] markers in the answer are extracted; used and invalid numbers are returned."
     )
     numeric_check: bool = Field(
         default=True,
-        description="Cevaptaki sayılar ve kodlar getirilen parçalarda aranır; geçmeyenler uyarı olur (cevap değişmez).",
+        description="Numbers and codes in the answer are looked up in the retrieved chunks; missing ones become "
+        "warnings (the answer is not changed).",
     )
     followups: bool = Field(
-        default=False, description="Cevaptan sonra önerilen takip soruları üretilir (ek LLM çağrısı)."
+        default=False, description="Suggested follow-up questions are generated after the answer (extra LLM call)."
     )
-    followup_count: int = Field(default=3, ge=1, le=5, description="Önerilen takip sorusu sayısı.")
+    followup_count: int = Field(default=3, ge=1, le=5, description="Number of suggested follow-up questions.")
 
 
 # ---------------------------------------------------------------- citation markers
@@ -329,18 +333,18 @@ def build_warnings(citations: dict[str, list[int]], unsupported: list[dict[str, 
         {
             "type": "invalid_citation",
             "value": n,
-            "message": f"Cevap [{n}] numaralı kaynağa atıf yapıyor ama böyle bir kaynak yok.",
+            "message": f"The answer cites source [{n}], but there is no such source.",
         }
         for n in citations["invalid"]
     ]
     for item in unsupported:
         kind = "unsupported_code" if item["kind"] == "code" else "unsupported_number"
-        label = "kodu" if item["kind"] == "code" else "sayısı"
+        label = "code" if item["kind"] == "code" else "number"
         warnings.append(
             {
                 "type": kind,
                 "value": item["value"],
-                "message": f"Cevaptaki \"{item['value']}\" {label} getirilen parçalarda geçmiyor.",
+                "message": f"The {label} \"{item['value']}\" in the answer does not occur in the retrieved chunks.",
             }
         )
     return warnings
@@ -454,7 +458,7 @@ class GenerationRun:
                     timeout=60,
                 )
             except ollama.OllamaError:
-                log.warning("Takip soruları üretilemedi", exc_info=True)
+                log.warning("Could not generate follow-up questions", exc_info=True)
                 return []
         return prompts.parse_followups(raw, gen.followup_count)
 
@@ -491,12 +495,12 @@ class GenerationRun:
         except TimeoutError:
             self.interrupted, self.error_code = "timeout", "timeout"
             message = (
-                f"Cevap üretimi {self.timeout_s:g} saniyelik zaman aşımına uğradı; o ana kadarki metin kaydedildi."
+                f"Answer generation hit the {self.timeout_s:g}-second timeout; the text up to that point was saved."
             )
             ctx.trace.fail(message)
             yield {"type": "error", "message": message, "code": "timeout"}
         except Exception as exc:  # noqa: BLE001 - the error is passed to the user inside the stream
-            log.exception("Cevap üretilemedi")
+            log.exception("Could not generate the answer")
             self.error_code = ollama.error_code(exc)
             if ctx.answer:
                 self.interrupted = "error"
@@ -580,7 +584,7 @@ async def generate_title(question: str, model: str | None, fallback: str) -> str
             prompts.build_title_messages(question), temperature=0.2, model=model, num_predict=40, timeout=60
         )
     except ollama.OllamaError:
-        log.warning("Başlık üretilemedi", exc_info=True)
+        log.warning("Could not generate the title", exc_info=True)
         return fallback
     return prompts.clean_title(raw, fallback)
 
@@ -598,6 +602,6 @@ async def summarize_messages(
             timeout=120,
         )
     except ollama.OllamaError:
-        log.warning("Sohbet özeti üretilemedi", exc_info=True)
+        log.warning("Could not generate the conversation summary", exc_info=True)
         return None
     return raw.strip()[:4000] or None

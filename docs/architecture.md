@@ -229,7 +229,7 @@ The tables by area:
 | `documents` | 0001, 0020 | Document record, processing status and stage, content hash, collection, tags, the chunking settings used |
 | `chunks` | 0001, 0020 | Chunk text, vector, full-text column, heading path, character range in the document's full text |
 | `document_pages` | 0020 | Extracted and normalized page texts (for the chunk browser and re-indexing) |
-| `collections` | 0020 | Document groups; a document is in a single collection. The id of the default collection is fixed |
+| `collections` | 0020, 0043 | Document groups; a document is in a single collection. The id of the default collection is fixed. 0043 renames the default collection from "Varsayılan" to "Default" (only if the name was not edited) |
 | `vector_sync_dirty` | 0010 | Ids of chunks updated in place (for Qdrant sync) |
 | `conversations` | 0001, 0041 | Title, pinning, archive, persistent options, summary of old messages |
 | `messages` | 0001, 0041 | User and assistant messages; on the assistant message, the source list and the check results |
@@ -251,7 +251,7 @@ Details:
 
 ## Pipeline stages
 
-The retrieval stages are the `RETRIEVAL_STAGES` list in `app/rag/pipeline.py`. Each stage has the signature `async def stage(ctx: RagContext) -> None`, reads and writes the fields on `ctx`, and does nothing if its own option is off. Timings are measured with `ctx.trace.span("ad")`.
+The retrieval stages are the `RETRIEVAL_STAGES` list in `app/rag/pipeline.py`. Each stage has the signature `async def stage(ctx: RagContext) -> None`, reads and writes the fields on `ctx`, and does nothing if its own option is off. Timings are measured with `ctx.trace.span("name")`.
 
 | Order | Stage | File | What it does | Why it exists |
 |---|---|---|---|---|
@@ -273,7 +273,7 @@ The part that goes to the LLM is `GenerationRun` in `app/rag/generation.py`:
 | Numeric check | Looks for the numbers and codes in the answer in the retrieved chunks and in the question; those that do not appear become warnings | A small model may carry numbers over wrongly |
 | Follow-up questions | Optional extra LLM call | Off by default |
 
-The prompt is built in `app/rag/prompts.py`: the system prompt, the summary of old messages if there is one, the history, then the numbered context and the question in a single user message. The language and number reminders are added right after the question. According to the comment in the code, the reason is that the small model does not apply a rule in the system prompt after a long context, and answers an English question in Turkish when given Turkish context.
+The prompt is built in `app/rag/prompts.py`: the system prompt, the summary of old messages if there is one, the history, then the numbered context and the question in a single user message. The prompts of the answer pipeline (system prompt templates, reminders, query rewriting and expansion, summary, title and follow-up prompts, the `Bağlam:` / `Soru:` labels around the context) are written in Turkish, and the abstention sentence the model is told to use is `Bu bilgi yüklenen belgelerde bulunmuyor.`; the template titles and descriptions shown in the interface are English, and so are the evaluation judge's prompts (`app/evaluation/judge.py`). The language and number reminders are added right after the question. According to the comment in the code, the reason is that the small model does not apply a rule in the system prompt after a long context, and answers an English question in Turkish when given Turkish context.
 
 ### Option layers
 
@@ -381,7 +381,7 @@ Common rules:
 - No strategy crosses a page boundary. Each chunk has a single page number; source display uses this number. The cost is that a sentence split at the end of a page falls into two chunks.
 - Each chunk is a contiguous substring of the page text. `char_start` and `char_end` give the range in the document's full text; the UI can highlight the chunk inside the text.
 - The heading path (`heading_path`) is stored on every chunk. The DOCX parser and the parsers in `app/ingest/formats.py` (HTML, PPTX, XLSX, CSV, EPUB, email) write the headings into the text with `#`; the path is derived from this.
-- If "contextual chunk" (`contextual`) is on, the chunk is sent to embedding with the document name and the heading path prepended. The stored text does not change.
+- If "contextual chunk" (`contextual`) is on, the chunk is sent to embedding with the document name and the heading path prepended (as `Belge: …` and `Başlık: …` lines; these markers are Turkish). The stored text does not change.
 - `POST /api/documents/{id}/reindex` processes the document from its stored file with new settings; there is no need to upload the file again.
 
 The effect of the strategies on retrieval and answer quality was not measured. The baseline was taken only with `recursive`, 1200/200.
@@ -426,7 +426,7 @@ The checks are rule-based; they make no extra LLM call and add no latency.
 Every chat request writes one row to the `traces` table (`app/rag/tracing.py`): the question, the rewritten query, the resolved options, the model, the stage timings, the ids and scores of the chunks found, the extra data of the stages, the error text.
 
 - The trace is written even if there is an error. It is also written if generation is cut off halfway.
-- Timings and extra data are JSONB. A new stage is measured with `with ctx.trace.span("ad")` and requires no migration. Numeric fields added to the chunks (such as `rerank_score`) pass into the trace automatically.
+- Timings and extra data are JSONB. A new stage is measured with `with ctx.trace.span("name")` and requires no migration. Numeric fields added to the chunks (such as `rerank_score`) pass into the trace automatically.
 - Whether an option was really applied is read from the trace: whether the reranker was skipped, which store was used, which queries were generated, how many chunks did not fit into the context.
 - A trace can be replayed (`POST /api/traces/{id}/replay`): the same question, with the recorded or modified options. This is how the result of a single question under two configurations is compared.
 - `GET /api/stats` computes the p50/p95 values of the stage latencies from the traces; replays are not included in these statistics.
@@ -435,7 +435,7 @@ No distributed tracing tool (such as OpenTelemetry) was used. In a single-proces
 
 ### Other decisions
 
-- **Routers are loaded automatically, migrations are split into number ranges.** For a new endpoint it is enough to add a file under `app/routers/`. Ranges: 0001–0009 skeleton, 0010–0019 retrieval, 0020–0029 document processing, 0030–0039 evaluation, 0040–0049 chat. The rule "a smaller number added later is also applied" keeps areas that work in parallel from waiting for each other.
+- **Routers are loaded automatically, migrations are split into number ranges.** For a new endpoint it is enough to add a file under `app/routers/`. Ranges: 0001–0009 skeleton, 0010–0019 retrieval, 0020–0029 document processing, 0030–0039 evaluation, 0040–0049 chat (`0043_default_collection_english.sql`, which renames the default collection to "Default", also sits in this range). The rule "a smaller number added later is also applied" keeps areas that work in parallel from waiting for each other.
 - **The evaluation calls the pipeline's own entry points.** `app/evaluation/runner.py` runs retrieval with `pipeline.search`. Every field added to `RagOptions` can be measured with `--option` and `--grid`; there is no separate experiment code.
 - **The schema of the runtime settings is generated from the pydantic models.** `GET /api/settings/schema` lists the fields with their type and limits; the UI builds the form from this. A field added to `RagOptions` appears without a UI change.
 

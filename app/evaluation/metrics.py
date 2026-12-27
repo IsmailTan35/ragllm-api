@@ -263,7 +263,7 @@ def _collect_notes(node: Any, path: str, out: list[str]) -> None:
 def pipeline_notes(results: list[dict]) -> dict[str, int]:
     """Error/skip/fallback notes in the questions' trace data (`extra`) and how many questions they appear in.
 
-    E.g. `{"rerank.error: Reranker servisine ulaşılamıyor": 60}`: the option is on but the stage did not run.
+    E.g. `{"rerank.error: Reranker service unreachable": 60}`: the option is on but the stage did not run.
     """
     counts: dict[str, int] = {}
     for result in results:

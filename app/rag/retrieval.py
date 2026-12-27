@@ -168,7 +168,7 @@ def uses_embedding(mode: str) -> bool:
 
 def check_mode(mode: str) -> None:
     if mode not in MODES:
-        raise ValueError(f"Geçersiz arama modu: {mode!r} (geçerli: {', '.join(MODES)})")
+        raise ValueError(f"Invalid search mode: {mode!r} (valid: {', '.join(MODES)})")
 
 
 def build_keyword_sql(ranker: str = KEYWORD_RANKER, filtered: bool = False) -> str:
@@ -179,7 +179,7 @@ def build_keyword_sql(ranker: str = KEYWORD_RANKER, filtered: bool = False) -> s
         return _KEYWORD_BM25_SQL.format(
             where=f" WHERE {_FILTER}" if filtered else "", and_filter=f"\n      AND {_FILTER}" if filtered else ""
         )
-    raise ValueError(f"Geçersiz anahtar kelime sıralaması: {ranker!r} (geçerli: {', '.join(KEYWORD_RANKERS)})")
+    raise ValueError(f"Invalid keyword ranker: {ranker!r} (valid: {', '.join(KEYWORD_RANKERS)})")
 
 
 def fuse(lists: Sequence[RankedList], rrf_k: int = RRF_K) -> list[dict]:
@@ -330,7 +330,7 @@ async def search(
     queries = [SearchQuery(query, embedding=embedding)] if isinstance(query, str) else list(query)
     if uses_embedding(mode):
         if not any(q.vector for q in queries) or any(q.vector and q.embedding is None for q in queries):
-            raise ValueError(f"{mode!r} modu için soru embedding'i gerekir")
+            raise ValueError(f"The {mode!r} mode needs the question embedding")
     store = vectorstores.get(vector_store)
     if keyword_ranker not in KEYWORD_RANKERS:
         build_keyword_sql(keyword_ranker)
@@ -340,7 +340,7 @@ async def search(
     native = mode == "hybrid" and native_hybrid and store.supports_native_hybrid
     report: dict = {"requested": store.name, "used": store.name, "native_hybrid": native}
     if mode == "hybrid" and native_hybrid and not native:
-        report["note"] = f"{store.name} kendi hibrit aramasını desteklemiyor; uygulama tarafında RRF kullanıldı"
+        report["note"] = f"{store.name} does not support its own hybrid search; RRF was used on the application side"
     common = dict(
         mode=mode,
         candidates=candidates,

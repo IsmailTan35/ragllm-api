@@ -145,4 +145,4 @@ def test_feedback_request_validation_and_reason_labels():
     with pytest.raises(ValidationError):
         feedback_router.FeedbackRequest(rating="down", reason="uydurma")
     assert set(feedback_router.REASONS) == {"wrong_info", "incomplete", "wrong_source", "irrelevant", "other"}
-    assert feedback_router.REASONS["wrong_source"] == "Kaynak yanlış"
+    assert feedback_router.REASONS["wrong_source"] == "Wrong source"

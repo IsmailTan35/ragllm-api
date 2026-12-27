@@ -31,23 +31,23 @@ def test_markdown_has_title_messages_sources_and_warnings():
     text = export.to_markdown(CONVERSATION, MESSAGES, NOW)
     lines = text.splitlines()
     assert lines[0] == "# XR-2040 pil ömrü"
-    assert "- Mesaj sayısı: 2" in lines
-    assert "## Kullanıcı (2026-12-26 09:30)" in lines
-    assert "## Asistan (2026-12-26 09:30, gemma3:4b)" in lines
+    assert "- Messages: 2" in lines
+    assert "## User (2026-12-26 09:30)" in lines
+    assert "## Assistant (2026-12-26 09:30, gemma3:4b)" in lines
     assert "Yaklaşık 14 ay [1]." in lines
-    assert '- [1] xr-2040.md (atıf yapıldı): "Pil ömrü yaklaşık 14 aydır."' in lines
+    assert '- [1] xr-2040.md (cited): "Pil ömrü yaklaşık 14 aydır."' in lines
     # An uncited source is unmarked, the page number is written, a long excerpt is shortened.
-    second = next(line for line in lines if line.startswith("- [2] kılavuz.pdf, sayfa 3:"))
+    second = next(line for line in lines if line.startswith("- [2] kılavuz.pdf, page 3:"))
     assert second.endswith('…"') and len(second) < 220
     assert "- 12 parçalarda geçmiyor." in lines
-    assert "_Bu cevap bağlantı kesildiği için yarıda kaldı._" in lines
-    assert "_Geri bildirim: beğenilmedi (wrong_info, yanlış)_" in lines
+    assert "_This answer was interrupted because the connection was lost._" in lines
+    assert "_Feedback: disliked (wrong_info, yanlış)_" in lines
     assert text.endswith("\n") and "\n\n\n" not in text
 
 
 def test_markdown_without_sources_has_no_sources_heading():
     text = export.to_markdown(CONVERSATION, MESSAGES[:1], NOW)
-    assert "**Kaynaklar**" not in text and "**Uyarılar**" not in text
+    assert "**Sources**" not in text and "**Warnings**" not in text
 
 
 def test_json_export_is_serializable_and_complete():
@@ -65,7 +65,7 @@ def test_json_export_is_serializable_and_complete():
 
 def test_download_filename_is_ascii():
     assert export.filename("XR-2040 pil ömrü: şarj & güç?", "md") == "xr-2040-pil-omru-sarj-guc.md"
-    assert export.filename("???", "json") == "sohbet.json"
+    assert export.filename("???", "json") == "conversation.json"
     assert len(export.filename("a" * 200, "md")) == 53
 
 

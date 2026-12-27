@@ -40,7 +40,7 @@ STALE_SECONDS = 90
 LEGACY_STALE_SECONDS = 15 * 60
 SWEEP_SECONDS = 30
 
-INTERRUPTED = "Sunucu yeniden başlatıldığı için işlem yarıda kaldı. \"Yeniden dene\" ile tekrar başlatın."
+INTERRUPTED = "Processing was interrupted because the server restarted. Start it again with \"Retry\"."
 
 _tasks: dict[UUID, asyncio.Task] = {}
 _slots = asyncio.Semaphore(max(1, settings.ingest_concurrency))
@@ -83,7 +83,7 @@ def is_active(document_id: UUID) -> bool:
 def schedule(document_id: UUID, path: Path, filename: str, chunking: ChunkSettings, *, reindex: bool = False) -> None:
     """Starts processing the document in the background (the caller must have set it to `processing` already)."""
     if document_id in _tasks:
-        raise RuntimeError("Belge zaten işleniyor")
+        raise RuntimeError("The document is already being processed")
     task = asyncio.create_task(_run(document_id, path, filename, chunking, reindex))
     _tasks[document_id] = task
     task.add_done_callback(lambda _t: _tasks.pop(document_id, None))
@@ -118,7 +118,7 @@ async def _flush_loop(document_id: UUID, progress: Progress) -> None:
                 )
                 last = time.monotonic()
             except Exception:  # noqa: BLE001 - processing must not stop because progress could not be written
-                log.warning("İlerleme yazılamadı: %s", document_id, exc_info=True)
+                log.warning("Could not write progress: %s", document_id, exc_info=True)
         await asyncio.sleep(FLUSH_SECONDS)
 
 
@@ -135,32 +135,32 @@ async def _embed(
 
 async def _process(document_id: UUID, path: Path, filename: str, chunking: ChunkSettings, progress: Progress) -> int:
     if not path.exists():
-        raise ValueError("Yüklenen dosya diskte bulunamadı; belgeyi yeniden yükleyin.")
+        raise ValueError("The uploaded file was not found on disk; upload the document again.")
 
     progress.set("extracting", 1)
 
     def on_extract(stage: str, done: int, total: int) -> None:
-        detail = f"OCR: sayfa {done + 1}/{total}" if stage == "ocr" else f"Sayfa {done}/{total}"
+        detail = f"OCR: page {done + 1}/{total}" if stage == "ocr" else f"Page {done}/{total}"
         progress.set(stage, 1 + (EXTRACT_END - 1) * done / max(total, 1), detail)
 
     # Text extraction and OCR are CPU-bound; they run in a separate thread so they do not block the server.
     raw_pages, used_ocr = await asyncio.to_thread(extract_pages, path, on_extract)
     pages = [(page, normalize(text)) for page, text in raw_pages]
     if not any(text for _page, text in pages):
-        raise ValueError("Belgeden metin çıkarılamadı (boş ya da okunamayan dosya).")
+        raise ValueError("No text could be extracted from the document (empty or unreadable file).")
 
     progress.set("chunking", EXTRACT_END)
 
     async def embed_sentences(texts: list[str]) -> list[list[float]]:
-        return await _embed(texts, progress, "chunking", EXTRACT_END, CHUNK_END, "cümle")
+        return await _embed(texts, progress, "chunking", EXTRACT_END, CHUNK_END, "sentences")
 
     chunks = await chunk_pages(pages, chunking, embed_sentences)
     if not chunks:
-        raise ValueError("Belgeden metin çıkarılamadı (boş ya da okunamayan dosya).")
+        raise ValueError("No text could be extracted from the document (empty or unreadable file).")
 
-    progress.set("embedding", CHUNK_END, f"0/{len(chunks)} parça")
+    progress.set("embedding", CHUNK_END, f"0/{len(chunks)} chunks")
     texts = [embedding_text(chunk, filename, chunking.contextual) for chunk in chunks]
-    embeddings = await _embed(texts, progress, "embedding", CHUNK_END, EMBED_END, "parça")
+    embeddings = await _embed(texts, progress, "embedding", CHUNK_END, EMBED_END, "chunks")
 
     progress.set("writing", EMBED_END)
     offsets = page_offsets(pages)
@@ -168,7 +168,7 @@ async def _process(document_id: UUID, path: Path, filename: str, chunking: Chunk
         async with conn.transaction():
             cur = await conn.execute("SELECT 1 FROM documents WHERE id = %s FOR UPDATE", (document_id,))
             if await cur.fetchone() is None:
-                log.info("Belge işlenirken silinmiş, sonuç yazılmadı: %s", filename)
+                log.info("Document was deleted while processing, result not written: %s", filename)
                 return 0
             await conn.execute("DELETE FROM chunks WHERE document_id = %s", (document_id,))
             await conn.execute("DELETE FROM document_pages WHERE document_id = %s", (document_id,))
@@ -234,13 +234,13 @@ async def _run(document_id: UUID, path: Path, filename: str, chunking: ChunkSett
         async with _slots:
             count = await _process(document_id, path, filename, chunking, progress)
         if count:
-            log.info("Belge %s: %s (%d parça, %s)", "yeniden indekslendi" if reindex else "işlendi", filename,
+            log.info("Document %s: %s (%d chunks, %s)", "re-indexed" if reindex else "processed", filename,
                      count, chunking.strategy)  # fmt: skip
     except asyncio.CancelledError:
         # Deletion or shutdown: the state is written by whoever cancelled (delete / shutdown).
         raise
     except Exception as exc:  # noqa: BLE001 - the error is shown to the user as the document status
-        log.exception("Belge işlenemedi: %s", filename)
+        log.exception("Document could not be processed: %s", filename)
         await _fail(document_id, str(exc) or type(exc).__name__)
     finally:
         flusher.cancel()
@@ -315,9 +315,9 @@ async def _sweep_loop() -> None:
         try:
             failed = await fail_stale()
             if failed:
-                log.warning("%d belge yarıda kalmış sayıldı (yaşam işareti eskimiş)", failed)
+                log.warning("%d documents marked as interrupted (stale heartbeat)", failed)
         except Exception:  # noqa: BLE001 - the sweeper must not stop on any error
-            log.warning("Yarıda kalan işler taranamadı", exc_info=True)
+            log.warning("Could not scan for interrupted jobs", exc_info=True)
 
 
 async def startup() -> None:

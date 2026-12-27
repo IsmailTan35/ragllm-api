@@ -104,7 +104,7 @@ async def expand_query(ctx: "RagContext") -> None:
     report: dict = {"mode": mode, "queries": []}
     ctx.trace.extra["expansion"] = report
     if mode == "hyde" and not uses_embedding(ctx.options.mode):
-        report["skipped"] = "hyde yalnızca vektör araması içindir; mod keyword"
+        report["skipped"] = "hyde is for vector search only; the mode is keyword"
         return
     with ctx.trace.span("expand"):
         try:
@@ -122,6 +122,6 @@ async def expand_query(ctx: "RagContext") -> None:
                     ctx.queries.append(SearchQuery(hypothetical, kind="hyde", keyword=False))
         except ollama.OllamaError as exc:
             # Expansion is optional: continue with the original question.
-            log.warning("Sorgu genişletilemedi, özgün soru kullanılıyor: %s", exc)
+            log.warning("Query expansion failed, using the original question: %s", exc)
             report["error"] = str(exc)
     report["queries"] = [{"kind": q.kind, "text": q.text} for q in ctx.queries if q.kind != "original"]

@@ -143,7 +143,7 @@ async def rewrite_query(ctx: RagContext) -> None:
                 )
                 ctx.query = prompts.clean_rewritten(rewritten, ctx.question)
             except ollama.OllamaError:
-                log.warning("Sorgu yeniden yazılamadı, özgün soru kullanılıyor", exc_info=True)
+                log.warning("Query rewrite failed, using the original question", exc_info=True)
     ctx.trace.rewritten_query = ctx.query
 
 
@@ -255,7 +255,7 @@ async def answer(ctx: RagContext) -> AsyncIterator[dict]:
         async for token in generate(ctx):
             yield {"type": "token", "text": token}
     except Exception as exc:  # noqa: BLE001 - the error is passed to the user inside the stream
-        log.exception("Cevap üretilemedi")
+        log.exception("Could not generate the answer")
         ctx.trace.fail(exc)
         yield {"type": "error", "message": str(exc)}
     finally:

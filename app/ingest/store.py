@@ -54,7 +54,7 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def clean_filename(name: str, fallback: str = "belge") -> str:
+def clean_filename(name: str, fallback: str = "document") -> str:
     """Displayed document name: path separators and control characters are dropped, whitespace is collapsed."""
     name = unicodedata.normalize("NFC", name or "")
     name = re.sub(r"[\\/\s]+", " ", name)
@@ -75,11 +75,11 @@ def clean_tags(tags: list[str] | None) -> list[str]:
             if not tag or key in seen:
                 continue
             if len(tag) > MAX_TAG_LENGTH:
-                raise ValueError(f"Etiket en fazla {MAX_TAG_LENGTH} karakter olabilir: {tag[:20]}...")
+                raise ValueError(f"A tag can be at most {MAX_TAG_LENGTH} characters: {tag[:20]}...")
             seen.add(key)
             out.append(tag)
     if len(out) > MAX_TAGS:
-        raise ValueError(f"Bir belgede en fazla {MAX_TAGS} etiket olabilir.")
+        raise ValueError(f"A document can have at most {MAX_TAGS} tags.")
     return out
 
 

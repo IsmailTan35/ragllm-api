@@ -69,7 +69,7 @@ class VectorStore(ABC):
         document_ids: Sequence[UUID] | None = None,
         ef_search: int | None = None,
     ) -> NativeHybridResult:
-        raise VectorStoreError(f"{self.name} deposu kendi hibrit aramasını desteklemiyor")
+        raise VectorStoreError(f"The {self.name} store does not support its own hybrid search")
 
     @abstractmethod
     async def status(self) -> dict:

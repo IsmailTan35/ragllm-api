@@ -26,7 +26,7 @@ from . import _settings_store as store
 from ._chat_service import TITLE_CHARS, encode_event, make_title  # noqa: F401
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api", tags=["sohbet"])
+router = APIRouter(prefix="/api", tags=["chat"])
 
 # Default number of previous messages given to the model and to query rewriting
 # (changed at runtime by the `generation.history_messages` setting).
@@ -62,7 +62,7 @@ def _respond(job: service.ChatJob) -> StreamingResponse:
 async def chat(body: ChatRequest):
     message = body.message.strip()
     if not message:
-        raise HTTPException(400, "Mesaj boş olamaz")
+        raise HTTPException(400, "The message cannot be empty")
 
     if body.conversation_id is None:
         effective = await store.effective(body.options, body.generation)
@@ -111,7 +111,7 @@ async def regenerate(conversation_id: UUID, body: RegenerateRequest | None = Non
         (conversation_id,),
     )
     if not last:
-        raise HTTPException(409, "Sohbette yeniden üretilecek mesaj yok")
+        raise HTTPException(409, "The conversation has no message to regenerate")
     if last[0]["role"] == "assistant":
         replace_id = last[0]["id"]
         user = await db.fetch_one(
@@ -120,7 +120,7 @@ async def regenerate(conversation_id: UUID, body: RegenerateRequest | None = Non
             (conversation_id, replace_id),
         )
         if user is None:
-            raise HTTPException(409, "Cevabın ait olduğu kullanıcı mesajı bulunamadı")
+            raise HTTPException(409, "The user message this answer belongs to was not found")
     else:
         replace_id, user = None, last[0]
 
@@ -148,16 +148,16 @@ async def edit_message(conversation_id: UUID, message_id: int, body: EditRequest
     and an answer is generated for the new text. The original text stays in the message's `meta.original_content`."""
     message = body.message.strip()
     if not message:
-        raise HTTPException(400, "Mesaj boş olamaz")
+        raise HTTPException(400, "The message cannot be empty")
     conversation = await service.load_conversation(conversation_id)
     target = await db.fetch_one(
         "SELECT id, role, content, meta FROM messages WHERE id = %s AND conversation_id = %s",
         (message_id, conversation_id),
     )
     if target is None:
-        raise HTTPException(404, "Mesaj bulunamadı")
+        raise HTTPException(404, "Message not found")
     if target["role"] != "user":
-        raise HTTPException(409, "Yalnızca kullanıcı mesajları düzenlenebilir")
+        raise HTTPException(409, "Only user messages can be edited")
 
     first = await db.fetch_one(
         "SELECT min(id) AS id FROM messages WHERE conversation_id = %s", (conversation_id,)

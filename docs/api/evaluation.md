@@ -9,7 +9,7 @@ Concepts:
 - **Result** (`result`): the record of a single question in a run (retrieved chunks, answer, measurements).
 - **Experiment** (`experiment`): a list of configurations run one after another on the same dataset; each configuration is a run.
 
-Error responses are in FastAPI format: `{"detail": "..."}` (for 422 validation errors `detail` can also be a list). Dates are ISO 8601 (UTC), durations are in milliseconds.
+Error responses are in FastAPI format: `{"detail": "..."}` (for 422 validation errors `detail` can also be a list). Error messages, labels and report text are in English. Dates are ISO 8601 (UTC), durations are in milliseconds.
 
 Rate fields have the same shape everywhere: `{"rate": 0.9, "count": 27, "total": 30}` (`null` if it could not be measured). Averages are plain numbers (`"mrr": 0.95`).
 
@@ -49,8 +49,8 @@ Rate fields have the same shape everywhere: `{"rate": 0.9, "count": 27, "total":
 {
   "rag_options_schema": {"type": "object", "properties": {"mode": {"enum": ["hybrid", "vector", "keyword"], "default": "hybrid"}, "top_k": {}, "rerank": {}}},
   "rag_options_defaults": {"mode": "hybrid", "top_k": 6, "candidates": 30, "temperature": 0.2, "model": "gemma3:4b"},
-  "question_types": [{"id": "same_words", "label": "aynı kelimelerle"}, {"id": "multi_doc", "label": "çok belgeli"}],
-  "error_tags": [{"id": "retrieval_miss", "label": "arama cevabı içeren parçayı getirmedi"}],
+  "question_types": [{"id": "same_words", "label": "same words"}, {"id": "multi_doc", "label": "multi-document"}],
+  "error_tags": [{"id": "retrieval_miss", "label": "search did not return the chunk containing the answer"}],
   "run_statuses": ["queued", "running", "completed", "failed", "cancelled", "skipped"],
   "max_experiment_configs": 64
 }
@@ -100,7 +100,7 @@ Response `201`:
 }
 ```
 
-Errors: `409` the name already exists and `replace` was not given; `422` invalid line (the message includes the line number: `satır 2: geçersiz JSON (...)` ("line 2: invalid JSON"), `satır 5: \`question\` boş olamaz` ("line 5: `question` cannot be empty")), no questions, or both of `jsonl`/`questions` were given or neither was. At most 2000 questions.
+Errors: `409` the name already exists and `replace` was not given; `422` invalid line (the message includes the line number: `line 2: invalid JSON (...)`, ``line 5: `question` cannot be empty``), no questions, or both of `jsonl`/`questions` were given or neither was. At most 2000 questions.
 
 ### `GET /api/evaluation/datasets`
 
@@ -180,7 +180,7 @@ The fields above plus `questions`:
 
 Response `202`: the run object (below), `status: "queued"`.
 
-Errors: `404` the dataset does not exist; `422` a field in `options` that is not in `RagOptions` (`RagOptions içinde olmayan seçenek: x (geçerli alanlar: ...)` ("option not in RagOptions: x (valid fields: ...)")) or an invalid value, no question matches the selection, `scope_to_dataset` is on but none of the expected documents is uploaded.
+Errors: `404` the dataset does not exist; `422` a field in `options` that is not in `RagOptions` (`Option not in RagOptions: x (valid fields: ...)`) or an invalid value, no question matches the selection, `scope_to_dataset` is on but none of the expected documents is uploaded.
 
 ### Run object
 
@@ -288,7 +288,7 @@ Errors: `404` the dataset does not exist; `422` a field in `options` that is not
     "judge_correctness_ms": {"p50": 400.0, "p95": 900.0, "mean": 450.0, "n": 60}
   },
   "errors": {"wrong_citation": 9, "wrong_fact": 5, "retrieval_miss": 3, "unfaithful": 3},
-  "pipeline_notes": {"rerank.error: Reranker servisine ulaşılamıyor": 60},
+  "pipeline_notes": {"rerank.error: Reranker service unreachable": 60},
   "by_type": {
     "multi_doc": {"count": 8, "retrieval": {"...": "same fields as retrieval above"}, "answers": {"...": "same fields as answers above"}}
   }
@@ -420,8 +420,8 @@ A queued run becomes `cancelled` immediately. A running run is stopped by interr
 
 ### `GET /api/evaluation/runs/{id}/export?format=json|markdown`
 
-- `json` (default): `{"run": <çalıştırma nesnesi>, "results": [<sonuç>...]}` (`<çalıştırma nesnesi>` = the run object, `<sonuç>` = a result), as a file (`Content-Disposition: attachment`).
-- `markdown`: a readable report (`text/markdown`): header, retrieval metrics, answer quality, breakdown by question type, stage latencies, error types and examples, per-question table.
+- `json` (default): `{"run": <run object>, "results": [<result>...]}`, as a file (`Content-Disposition: attachment`).
+- `markdown`: a readable report (`text/markdown`) with the sections `Search metrics`, `Answer quality`, `Breakdown by question type`, `Stage latencies`, `Error types` (with examples) and `Results per question`. Rates are written as `27/30 (90%)` and averages with a decimal point (`0.950`). The raw reports under `docs/evaluation-runs/` were generated before the labels became English and use Turkish labels, a decimal comma and `%90`.
 
 ---
 
@@ -519,7 +519,7 @@ Response `202`: the experiment object (below). Errors: `404` the dataset does no
   "status": "running",
   "progress": {"runs_finished": 4, "runs_total": 10, "questions_done": 250, "questions_total": 540},
   "skipped": [
-    {"label": "olmayan=1", "requested_options": {"olmayan": 1}, "reason": "RagOptions içinde olmayan seçenek: olmayan (geçerli alanlar: ...)"}
+    {"label": "no_such_option=1", "requested_options": {"no_such_option": 1}, "reason": "Option not in RagOptions: no_such_option (valid fields: ...)"}
   ],
   "rows": [
     {
@@ -550,7 +550,7 @@ Response `202`: the experiment object (below). Errors: `404` the dataset does no
 |---|---|
 | `status` | `running` (there is a queued/running run), `completed` (at least one completed), `failed`, `cancelled`, `skipped` (all were skipped) |
 | `rows[]` | One row per configuration, in request order. For details, `GET /runs/{id}` with the `run_id` |
-| `rows[].note` | The reason for skipping, the error, the pipeline's notes (e.g. `rerank.error: ... (60 soru)`, "60 questions") and a warning if the retrieval results are identical to an earlier row (the option may have had no effect) |
+| `rows[].note` | The reason for skipping, the error, the pipeline's notes (e.g. `rerank.error: ... (60 questions)`) and a warning if the retrieval results are identical to an earlier row (`Search results identical to "<label of that row>"`; the option may have had no effect) |
 | answer metrics | Filled only in `with_answers` experiments |
 
 Progress is followed by polling this endpoint. `404` the experiment does not exist.
@@ -573,7 +573,7 @@ Cancels all of the experiment's queued and running runs; the completed ones rema
 
 ### `GET /api/evaluation/experiments/{id}/export?format=json|markdown`
 
-`json`: the experiment object above. `markdown`: a single table (configuration, status, Hit@1/@3/@K, MRR, nDCG, recall, full context, accuracy, faithfulness, citation, p50 time, note).
+`json`: the experiment object above. `markdown`: a single table with the columns `#`, `Configuration`, `Status`, `Hit@1`, `Hit@3`, `Hit@K`, `MRR`, `nDCG`, `Recall`, `Context complete`, `Correctness`, `Faithfulness`, `Citation`, `p50 total (ms)`, `Note`.
 
 ---
 

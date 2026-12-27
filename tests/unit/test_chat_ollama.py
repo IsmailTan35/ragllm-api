@@ -67,7 +67,7 @@ def test_other_http_errors_stay_generic():
 
 def test_connection_errors_map_to_unavailable_and_read_timeout_to_timeout():
     unavailable = ollama._unavailable(httpx.ConnectError("All connection attempts failed"))
-    assert isinstance(unavailable, ollama.OllamaUnavailable) and "erişilemiyor" in str(unavailable)
+    assert isinstance(unavailable, ollama.OllamaUnavailable) and "Cannot reach the Ollama service" in str(unavailable)
     assert isinstance(ollama._unavailable(httpx.ConnectTimeout("")), ollama.OllamaUnavailable)
     assert isinstance(ollama._unavailable(httpx.ReadTimeout("")), ollama.OllamaTimeout)
     assert ollama.error_code(unavailable) == "ollama_unreachable"

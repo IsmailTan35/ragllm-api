@@ -57,11 +57,11 @@ def error_code(exc: BaseException) -> str:
 
 def _unavailable(exc: httpx.HTTPError) -> OllamaError:
     if isinstance(exc, httpx.TimeoutException) and not isinstance(exc, httpx.ConnectTimeout):
-        return OllamaTimeout(f"Ollama süresinde cevap vermedi ({type(exc).__name__}).")
+        return OllamaTimeout(f"Ollama did not respond in time ({type(exc).__name__}).")
     detail = str(exc) or type(exc).__name__
     return OllamaUnavailable(
-        f"Ollama servisine erişilemiyor ({settings.ollama_url}): {detail}. "
-        "Servisin çalıştığını kontrol edin: docker compose ps ollama"
+        f"Cannot reach the Ollama service ({settings.ollama_url}): {detail}. "
+        "Check that the service is running: docker compose ps ollama"
     )
 
 
@@ -74,8 +74,8 @@ def _raise(response: httpx.Response, body: bytes | str, model: str | None = None
     if response.status_code == 404 and "not found" in str(text).lower():
         name = model or "?"
         raise ModelNotFound(
-            f'"{name}" modeli Ollama\'da bulunamadı. Önce indirin (POST /api/models/pull) '
-            "ya da başka bir model seçin."
+            f'Model "{name}" was not found in Ollama. Download it first (POST /api/models/pull) '
+            "or choose another model."
         )
     raise OllamaError(f"Ollama {response.status_code}: {text}")
 
@@ -97,12 +97,12 @@ async def embed(texts: list[str]) -> list[list[float]]:
         r = await _post("/api/embed", {"model": settings.embed_model, "input": batch}, settings.embed_model)
         embeddings = r.json()["embeddings"]
         if len(embeddings) != len(batch):
-            raise OllamaError("Embedding sayısı gönderilen metin sayısıyla eşleşmiyor")
+            raise OllamaError("The number of embeddings does not match the number of texts sent")
         out.extend(embeddings)
     if out and len(out[0]) != settings.embed_dim:
         raise OllamaError(
-            f"{settings.embed_model} {len(out[0])} boyutlu vektör üretiyor, "
-            f"ancak EMBED_DIM={settings.embed_dim}. .env dosyasını düzeltip veritabanını sıfırlayın."
+            f"{settings.embed_model} produces {len(out[0])}-dimensional vectors, "
+            f"but EMBED_DIM={settings.embed_dim}. Fix the .env file and reset the database."
         )
     return out
 
@@ -306,7 +306,7 @@ async def pull_stream(name: str) -> AsyncIterator[dict]:
                 if data.get("error"):
                     message = str(data["error"])
                     if "not found" in message.lower() or "manifest" in message.lower():
-                        raise ModelNotFound(f'"{name}" Ollama kütüphanesinde bulunamadı: {message}')
+                        raise ModelNotFound(f'"{name}" was not found in the Ollama library: {message}')
                     raise OllamaError(message)
                 yield data
     except httpx.HTTPError as exc:

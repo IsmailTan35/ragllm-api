@@ -58,7 +58,7 @@ def parse_config(spec: str) -> tuple[str, dict]:
     for pair in filter(None, (p.strip() for p in rest.split(","))):
         key, eq, value = pair.partition("=")
         if not eq:
-            raise ValueError(f"Geçersiz yapılandırma parçası: {pair!r} (beklenen: anahtar=değer)")
+            raise ValueError(f"Invalid configuration part: {pair!r} (expected: key=value)")
         options[key.strip()] = parse_value(value.strip())
     return name.strip(), options
 
@@ -66,15 +66,15 @@ def parse_config(spec: str) -> tuple[str, dict]:
 def preset(name: str) -> list[tuple[str, dict]]:
     """Ready presets. Each item is (name, RagOptions fields)."""
     if name == "default":
-        return [("varsayılan", {})]
+        return [("default", {})]
     if name == "modes":
         return [
             ("vector", {"mode": "vector"}),
             ("keyword (ts_rank_cd)", {"mode": "keyword", "keyword_ranker": "ts_rank_cd"}),
             ("keyword (bm25)", {"mode": "keyword", "keyword_ranker": "bm25"}),
-            ("hybrid eski (k=60, 1:1, ts_rank_cd)",
+            ("hybrid old (k=60, 1:1, ts_rank_cd)",
              {"mode": "hybrid", "rrf_k": 60, "vector_weight": 1, "keyword_weight": 1, "keyword_ranker": "ts_rank_cd"}),
-            ("hybrid varsayılan", {"mode": "hybrid"}),
+            ("hybrid default", {"mode": "hybrid"}),
         ]
     if name == "fusion":
         out = []
@@ -115,7 +115,7 @@ def preset(name: str) -> list[tuple[str, dict]]:
             for store in ("pgvector", "qdrant")
             for ef in (None, 10, 40, 200)
         ]
-    raise ValueError(f"Bilinmeyen deney kümesi: {name}")
+    raise ValueError(f"Unknown preset: {name}")
 
 
 def percentile(values: list[float], p: float) -> float | None:
@@ -154,8 +154,8 @@ def format_table(results: list[dict]) -> str:
         return "-" if value is None else f"{value:.1f}"
 
     lines = [
-        "| Yapılandırma | İsabet@1 | İsabet@3 | İsabet@6 | MRR | genişletme p50 | embed p50 | arama p50 / p95 | "
-        "rerank p50 / p95 | toplam p50 / p95 (ms) |",
+        "| Configuration | Hit@1 | Hit@3 | Hit@6 | MRR | expansion p50 | embed p50 | search p50 / p95 | "
+        "rerank p50 / p95 | total p50 / p95 (ms) |",
         "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in results:
@@ -206,10 +206,10 @@ async def eval_document_ids(cases: list[dict]) -> list | None:
     total = await db.fetch_one("SELECT count(*) AS n FROM documents")
     missing = set(names) - {row["filename"] for row in rows}
     if missing:
-        print(f"UYARI: veritabanında olmayan beklenen dosyalar: {', '.join(sorted(missing))}", file=sys.stderr)
+        print(f"WARNING: expected files not in the database: {', '.join(sorted(missing))}", file=sys.stderr)
     if total["n"] == len(rows):
         return None
-    print(f"Not: veritabanında {total['n']} belge var; arama {len(rows)} değerlendirme belgesiyle sınırlandı.",
+    print(f"Note: the database has {total['n']} documents; search was limited to {len(rows)} evaluation documents.",
           file=sys.stderr)
     return [row["id"] for row in rows]
 
@@ -243,19 +243,19 @@ async def run_config(name: str, overrides: dict, cases: list[dict], repeat: int,
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Arama yapılandırmalarını karşılaştırır (sorular stdin'den).")
-    parser.add_argument("--preset", action="append", default=[], help="hazır deney kümesi")
-    parser.add_argument("--config", action="append", default=[], help='"ad:anahtar=değer,..." biçiminde yapılandırma')
-    parser.add_argument("--first", type=int, default=None, help="yalnızca ilk N soru")
-    parser.add_argument("--skip", type=int, default=0, help="ilk N soruyu atla")
-    parser.add_argument("--repeat", type=int, default=1, help="her soruyu N kez çalıştır (gecikme için)")
-    parser.add_argument("--cache", action="store_true", help="embedding ve LLM çağrılarını bellekte sakla")
-    parser.add_argument("--all-docs", action="store_true", help="aramayı değerlendirme belgeleriyle sınırlama")
-    parser.add_argument("--verbose", action="store_true", help="ilk sırada bulunamayan soruları yaz")
-    parser.add_argument("--json", default=None, help="sonuçları bu dosyaya JSON olarak yaz")
+    parser = argparse.ArgumentParser(description="Compares search configurations (questions from stdin).")
+    parser.add_argument("--preset", action="append", default=[], help="ready-made preset")
+    parser.add_argument("--config", action="append", default=[], help='configuration of the form "name:key=value,..."')
+    parser.add_argument("--first", type=int, default=None, help="only the first N questions")
+    parser.add_argument("--skip", type=int, default=0, help="skip the first N questions")
+    parser.add_argument("--repeat", type=int, default=1, help="run each question N times (for latency)")
+    parser.add_argument("--cache", action="store_true", help="cache embedding and LLM calls in memory")
+    parser.add_argument("--all-docs", action="store_true", help="do not limit the search to the evaluation documents")
+    parser.add_argument("--verbose", action="store_true", help="print the questions not found at rank 1")
+    parser.add_argument("--json", default=None, help="write the results to this file as JSON")
     args = parser.parse_args(argv)
     if args.repeat < 1:
-        parser.error("--repeat en az 1 olmalı")
+        parser.error("--repeat must be at least 1")
     return args
 
 
@@ -267,7 +267,7 @@ async def main() -> None:
     cases = [case for case in cases if case.get("expected_file")]
     cases = cases[args.skip : args.skip + args.first if args.first else None]
     if not cases:
-        print("Soru bulunamadı. Girdiyi stdin üzerinden verin.")
+        print("No questions found. Provide the input on stdin.")
         return
     configs = [c for name in args.preset for c in preset(name)] + [parse_config(spec) for spec in args.config]
     if not configs:
@@ -282,7 +282,7 @@ async def main() -> None:
         for name, overrides in configs:
             result = await run_config(name, overrides, cases, args.repeat, document_ids)
             results.append(result)
-            print(f"  {name}: İsabet@1 {result['hit@1']}/{result['questions']}, MRR {result['mrr']:.3f}",
+            print(f"  {name}: Hit@1 {result['hit@1']}/{result['questions']}, MRR {result['mrr']:.3f}",
                   file=sys.stderr, flush=True)
     finally:
         await ollama.client.aclose()
@@ -291,13 +291,13 @@ async def main() -> None:
     print(format_table(results))
     for result in results:
         for note in result["notes"]:
-            print(f"\nUYARI ({result['name']}): {note}")
+            print(f"\nWARNING ({result['name']}): {note}")
     if args.verbose:
         for result in results:
             misses = [(rank, case["question"]) for rank, case in zip(result["ranks"], cases, strict=True) if rank != 1]
-            print(f"\n{result['name']}: ilk sırada olmayan {len(misses)} soru")
+            print(f"\n{result['name']}: {len(misses)} questions not at rank 1")
             for rank, question in misses:
-                print(f"  [{'sıra ' + str(rank) if rank else 'YOK':>6}] {question}")
+                print(f"  [{'rank ' + str(rank) if rank else 'NONE':>7}] {question}")
     if args.json:
         with open(args.json, "w", encoding="utf-8") as out:
             json.dump({"questions": len(cases), "results": results}, out, ensure_ascii=False, indent=2)

@@ -10,17 +10,17 @@ Rule for the final correctness (`correct`):
 from . import checks
 
 ERROR_LABELS = {
-    "generation_error": "cevap üretilemedi (hata)",
-    "hallucination": "cevapsız soruya cevap uyduruldu",
-    "retrieval_miss": "arama cevabı içeren parçayı getirmedi",
-    "false_abstention": "bilgi bağlamda olduğu halde \"belgelerde yok\" dendi",
-    "incomplete": "cevap eksik (bilgilerin bir kısmı var)",
-    "wrong_fact": "bağlam doğru, aktarılan bilgi yanlış ya da yok",
-    "ungrounded_number": "cevapta bağlamda geçmeyen sayı var",
-    "unfaithful": "hakem: cevap bağlamla desteklenmiyor",
-    "no_citation": "kaynak gösterilmedi",
-    "wrong_citation": "atıf yanlış parçayı gösteriyor ya da geçersiz",
-    "wrong_language": "cevap sorunun dilinde değil",
+    "generation_error": "answer could not be generated (error)",
+    "hallucination": "an answer was made up for an unanswerable question",
+    "retrieval_miss": "search did not return the chunk containing the answer",
+    "false_abstention": "said \"not in the documents\" although the information is in the context",
+    "incomplete": "answer incomplete (some of the facts are present)",
+    "wrong_fact": "context correct, reported fact wrong or missing",
+    "ungrounded_number": "answer contains a number that is not in the context",
+    "unfaithful": "judge: answer not supported by the context",
+    "no_citation": "no source cited",
+    "wrong_citation": "citation points to the wrong chunk or is invalid",
+    "wrong_language": "answer is not in the language of the question",
 }
 
 

@@ -42,7 +42,7 @@ async def score(query: str, texts: list[str]) -> list[float]:
     """Relevance score to the question for each text (0–1, sigmoid), in input order."""
     global _down_until
     if time.monotonic() < _down_until:
-        raise RerankerError("Reranker servisine ulaşılamıyor (yakın zamanda denendi)")
+        raise RerankerError("Reranker service unreachable (tried recently)")
     scores: list[float] = [0.0] * len(texts)
     for start in range(0, len(texts), BATCH):
         batch = texts[start : start + BATCH]
@@ -52,13 +52,13 @@ async def score(query: str, texts: list[str]) -> list[float]:
             if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout):
                 _down_until = time.monotonic() + RETRY_AFTER_SECONDS
             raise RerankerError(
-                f"Reranker servisine ulaşılamıyor ({settings.reranker_url}): {str(exc) or type(exc).__name__}"
+                f"Reranker service unreachable ({settings.reranker_url}): {str(exc) or type(exc).__name__}"
             ) from exc
         if r.status_code != 200:
             raise RerankerError(f"Reranker {r.status_code}: {r.text[:300]}")
         items = r.json()
         if len(items) != len(batch):
-            raise RerankerError("Reranker puan sayısı gönderilen metin sayısıyla eşleşmiyor")
+            raise RerankerError("The number of reranker scores does not match the number of texts sent")
         for item in items:
             scores[start + item["index"]] = float(item["score"])
     return scores
@@ -111,7 +111,7 @@ async def rerank(ctx: "RagContext") -> None:
             scores = await score(ctx.query, [hit["content"] for hit in ctx.hits])
         except RerankerError as exc:
             # The reranker is optional: continue with the search's own order.
-            log.warning("Reranker atlandı: %s", exc)
+            log.warning("Reranker skipped: %s", exc)
             report["error"] = str(exc)
             ctx.hits = ctx.hits[:top_k]
             return

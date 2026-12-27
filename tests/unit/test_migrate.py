@@ -34,13 +34,13 @@ BAD_NAMES = ["1_initial.sql", "0001-initial.sql", "0001_Initial.sql", "initial.s
 @pytest.mark.parametrize("name", BAD_NAMES)
 def test_discover_rejects_bad_names(tmp_path, name):
     _write(tmp_path, name)
-    with pytest.raises(MigrationError, match="Geçersiz"):
+    with pytest.raises(MigrationError, match="Invalid migration file name"):
         discover(tmp_path)
 
 
 def test_discover_rejects_duplicate_numbers(tmp_path):
     _write(tmp_path, "0010_reranker.sql", "0010_qdrant.sql")
-    with pytest.raises(MigrationError, match="Aynı migration numarası"):
+    with pytest.raises(MigrationError, match="The same migration number"):
         discover(tmp_path)
 
 
@@ -73,7 +73,7 @@ def test_migration_sql_and_checksum(tmp_path):
 
 def test_real_migrations_are_valid():
     found = discover()
-    assert found, "app/migrations boş olamaz"
+    assert found, "app/migrations cannot be empty"
     assert found[0].filename == "0001_initial.sql"
     assert [m.version for m in found] == sorted({m.version for m in found})
     for migration in found:

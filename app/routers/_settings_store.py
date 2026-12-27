@@ -37,35 +37,35 @@ class ServerSettings(BaseModel):
         default=2,
         ge=1,
         le=8,
-        description="Aynı anda çalışan cevap üretimi sayısı; fazlası sıraya girer ve akışta `queue` olayı alır.",
+        description="Number of answers generated at the same time; the rest wait in a queue and get a `queue` event.",
     )
     generation_timeout_s: int = Field(
         default=180,
         ge=1,
         le=3600,
-        description="Bir cevabın üretimi için en uzun süre (saniye); aşılırsa yarım cevap kaydedilir.",
+        description="Longest time for generating one answer (seconds); when exceeded, the partial answer is saved.",
     )
     auto_title: bool = Field(
         default=False,
-        description="Yeni sohbette ilk cevaptan sonra başlık LLM ile üretilir (akışta `title` olayı; ek LLM çağrısı).",
+        description="In a new conversation the LLM sets the title after the first answer (`title` event, extra call).",
     )
 
 
 SECTIONS: dict[str, type[BaseModel]] = {"rag": RagOptions, "generation": GenerationOptions, "server": ServerSettings}
-SECTION_TITLES = {"rag": "Arama", "generation": "Cevap üretimi", "server": "Sunucu"}
+SECTION_TITLES = {"rag": "Search", "generation": "Answer generation", "server": "Server"}
 
 # RagOptions lives in the retrieval worker's file and its fields have no description; descriptions for
 # the known fields are kept here. If a field has its own `description` that one is used; an unknown
 # field shows up with an empty description.
 RAG_DESCRIPTIONS = {
-    "mode": "Arama modu: hybrid (vektör + anahtar kelime, RRF), vector ya da keyword.",
-    "top_k": "Modele verilen parça sayısı. Boşsa TOP_K ortam değişkeni.",
-    "candidates": "Vektör ve anahtar kelime aramalarının her birinden alınan aday sayısı.",
-    "temperature": "Cevap üretim sıcaklığı; düşük değer daha tutarlı cevap verir.",
-    "model": "Cevap modeli (Ollama'da indirilmiş olmalı). Boşsa LLM_MODEL ortam değişkeni.",
-    "document_ids": "Verilirse arama yalnızca bu belgelerde yapılır.",
-    "rerank": "Arama sonuçlarını cross-encoder ile yeniden sırala.",
-    "query_expansion": "Sorgu genişletme yöntemi.",
+    "mode": "Search mode: hybrid (vector + keyword, RRF), vector or keyword.",
+    "top_k": "Number of chunks given to the model. If empty, the TOP_K environment variable.",
+    "candidates": "Number of candidates taken from each of the vector and keyword searches.",
+    "temperature": "Answer generation temperature; a lower value gives more consistent answers.",
+    "model": "Answer model (must be downloaded in Ollama). If empty, the LLM_MODEL environment variable.",
+    "document_ids": "If given, only these documents are searched.",
+    "rerank": "Re-rank the search results with a cross-encoder.",
+    "query_expansion": "Query expansion method.",
 }
 # Fields for which the UI must use a special widget.
 WIDGETS = {
@@ -96,7 +96,7 @@ def clean_layer(model: type[BaseModel], data: dict[str, Any] | None) -> dict[str
             bad = {str(error["loc"][0]) for error in exc.errors() if error["loc"]}
             if not bad & set(layer):
                 return {}
-            log.warning("Geçersiz ayar alanları yok sayıldı (%s): %s", model.__name__, ", ".join(sorted(bad)))
+            log.warning("Ignored invalid setting fields (%s): %s", model.__name__, ", ".join(sorted(bad)))
             layer = {k: v for k, v in layer.items() if k not in bad}
     return layer
 
@@ -155,8 +155,8 @@ async def collection_document_ids(collection_ids: list[Any], strict: bool = Fals
         except (ValueError, TypeError) as exc:
             # Invalid id (e.g. not a UUID): this collection counts as empty, so the filter narrows, never widens.
             if strict:
-                raise ValueError(f"Geçersiz koleksiyon kimliği: {collection_id}") from exc
-            log.warning("Geçersiz koleksiyon kimliği yok sayıldı: %r", collection_id)
+                raise ValueError(f"Invalid collection id: {collection_id}") from exc
+            log.warning("Ignored invalid collection id: %r", collection_id)
             continue
         out += [str(document_id) for document_id in result or []]
     return list(dict.fromkeys(out))
@@ -188,7 +188,7 @@ async def effective(
     if collection_ids:
         ids = await collection_document_ids(collection_ids)
         if ids is None:
-            notes.append("Koleksiyon filtresi uygulanamadı: koleksiyon desteği bu sürümde yüklü değil.")
+            notes.append("Collection filter not applied: collection support is not installed in this version.")
         else:
             conversation_rag["document_ids"] = list(
                 dict.fromkeys([*(str(d) for d in conversation_rag.get("document_ids") or []), *ids])
@@ -257,7 +257,7 @@ def describe_fields(section: str, model: type[BaseModel]) -> list[dict[str, Any]
         if section == "generation" and name == "template":
             field["enum_labels"] = {
                 **{key: value["title"] for key, value in prompts.TEMPLATES.items()},
-                prompts.CUSTOM_TEMPLATE: "Kullanıcı tanımlı",
+                prompts.CUSTOM_TEMPLATE: "Custom",
             }
         fields.append(field)
     return fields

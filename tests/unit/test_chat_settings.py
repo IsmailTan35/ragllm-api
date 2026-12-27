@@ -82,7 +82,7 @@ def test_schema_field_shape():
     assert sections["rag"]["model"]["widget"] == "model"
     assert sections["rag"]["document_ids"]["type"] == "array"
     template = sections["generation"]["template"]
-    assert "custom" in template["enum"] and template["enum_labels"]["bullets"] == "Madde madde"
+    assert "custom" in template["enum"] and template["enum_labels"]["bullets"] == "Bullet points"
     assert sections["generation"]["followups"]["type"] == "boolean"
     assert sections["server"]["max_concurrent_generations"]["minimum"] == 1
 

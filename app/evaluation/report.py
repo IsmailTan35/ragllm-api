@@ -6,57 +6,57 @@ from .dataset import TYPE_LABELS
 from .scoring import ERROR_LABELS
 
 RETRIEVAL_ROWS = (
-    ("hit_at_1", "İsabet@1"),
-    ("hit_at_3", "İsabet@3"),
-    ("hit_at_k", "İsabet@K"),
+    ("hit_at_1", "Hit@1"),
+    ("hit_at_3", "Hit@3"),
+    ("hit_at_k", "Hit@K"),
     ("mrr", "MRR"),
-    ("ndcg", "nDCG@K (belge)"),
-    ("recall", "Recall@K (beklenen belgeler)"),
-    ("all_found", "Tüm beklenen belgeler bulundu"),
-    ("evidence_hit", "Cevabı içeren parça ilk K'da (en az biri)"),
-    ("context_has_answer", "Bağlam cevabın tamamını içeriyor"),
+    ("ndcg", "nDCG@K (document)"),
+    ("recall", "Recall@K (expected documents)"),
+    ("all_found", "All expected documents found"),
+    ("evidence_hit", "Chunk containing the answer in the top K (at least one)"),
+    ("context_has_answer", "Context contains the whole answer"),
 )
 ANSWER_ROWS = (
-    ("accuracy", "Doğruluk (nihai; cevapsız sorular dahil)"),
-    ("answerable_accuracy", "Doğruluk (cevaplanabilir sorular)"),
-    ("facts_accuracy", "Kural: referanstaki sayı/kod cevapta var"),
-    ("judge_accuracy", "Hakem: doğru"),
-    ("judge_score", "Hakem puanı (doğru=1, kısmi=0,5)"),
-    ("faithfulness", "Hakem: bağlama sadık"),
-    ("grounded_numbers", "Kural: cevaptaki tüm sayılar bağlamda var"),
-    ("citation_rate", "Kaynak gösterilen cevaplar"),
-    ("citation_accuracy", "Atıf doğru parçayı gösteriyor"),
-    ("citation_precision", "Atıf kesinliği (ortalama)"),
-    ("citation_support", "Hakem: atıf yapılan parçalar cevabı destekliyor"),
-    ("abstention", "Cevapsız sorularda çekimser kalma"),
-    ("false_abstention", "Cevaplanabilir soruda yersiz \"bilgi yok\""),
-    ("language_match", "Cevap dili = soru dili"),
+    ("accuracy", "Correctness (final; unanswerable questions included)"),
+    ("answerable_accuracy", "Correctness (answerable questions)"),
+    ("facts_accuracy", "Rule: number/code from the reference is in the answer"),
+    ("judge_accuracy", "Judge: correct"),
+    ("judge_score", "Judge score (correct=1, partial=0.5)"),
+    ("faithfulness", "Judge: faithful to the context"),
+    ("grounded_numbers", "Rule: all numbers in the answer are in the context"),
+    ("citation_rate", "Answers with a cited source"),
+    ("citation_accuracy", "Citation points to the right chunk"),
+    ("citation_precision", "Citation precision (mean)"),
+    ("citation_support", "Judge: cited chunks support the answer"),
+    ("abstention", "Abstained on unanswerable questions"),
+    ("false_abstention", "Unwarranted \"no information\" on an answerable question"),
+    ("language_match", "Answer language = question language"),
 )
 LATENCY_LABELS = {
-    "rewrite_ms": "sorgu yeniden yazma",
-    "embed_ms": "soru embedding'i",
-    "search_ms": "veritabanı araması",
-    "rerank_ms": "yeniden sıralama",
-    "first_token_ms": "ilk token",
-    "llm_ms": "LLM (cevabın tamamı)",
-    "total_ms": "hattın tamamı",
-    "judge_correctness_ms": "hakem: doğruluk",
-    "judge_faithfulness_ms": "hakem: sadakat",
+    "rewrite_ms": "query rewrite",
+    "embed_ms": "question embedding",
+    "search_ms": "database search",
+    "rerank_ms": "reranking",
+    "first_token_ms": "first token",
+    "llm_ms": "LLM (whole answer)",
+    "total_ms": "whole pipeline",
+    "judge_correctness_ms": "judge: correctness",
+    "judge_faithfulness_ms": "judge: faithfulness",
 }
 
 
 def num(value: Any, digits: int = 3) -> str:
     if value is None:
         return "–"
-    return f"{value:.{digits}f}".replace(".", ",")
+    return f"{value:.{digits}f}"
 
 
 def rate(node: Any) -> str:
-    """{rate, count, total} → `27/30 (%90)`; plain number → `0,950`."""
+    """{rate, count, total} → `27/30 (90%)`; plain number → `0.950`."""
     if node is None:
         return "–"
     if isinstance(node, dict):
-        return f"{node['count']}/{node['total']} (%{round(node['rate'] * 100)})"
+        return f"{node['count']}/{node['total']} ({round(node['rate'] * 100)}%)"
     return num(node)
 
 
@@ -72,14 +72,14 @@ def table(headers: list[str], rows: list[list[Any]]) -> list[str]:
 
 def options_line(options: dict | None) -> str:
     if not options:
-        return "varsayılan"
+        return "default"
     return ", ".join(f"`{k}={v}`" for k, v in options.items() if v is not None)
 
 
 def _metric_table(section: dict | None, rows: tuple[tuple[str, str], ...]) -> list[str]:
     if not section:
-        return ["Ölçülmedi."]
-    return table(["Metrik", "Değer"], [[label, rate(section.get(key))] for key, label in rows if key in section])
+        return ["Not measured."]
+    return table(["Metric", "Value"], [[label, rate(section.get(key))] for key, label in rows if key in section])
 
 
 def type_breakdown(metrics: dict) -> list[str]:
@@ -100,50 +100,52 @@ def type_breakdown(metrics: dict) -> list[str]:
                 rate(answers.get("citation_accuracy")),
             ]
         )
-    headers = ["Tür", "Soru", "İsabet@1", "İsabet@K", "MRR", "nDCG", "Recall", "Doğruluk", "Sadakat", "Atıf"]
+    headers = [
+        "Type", "Questions", "Hit@1", "Hit@K", "MRR", "nDCG", "Recall", "Correctness", "Faithfulness", "Citation",
+    ]  # fmt: skip
     return table(headers, rows)
 
 
 def latency_table(metrics: dict) -> list[str]:
     latency = metrics.get("latency") or {}
     if not latency:
-        return ["Ölçülmedi."]
+        return ["Not measured."]
     rows = [
         [LATENCY_LABELS.get(key, key), f"`{key}`", num(v["p50"], 1), num(v["p95"], 1), num(v["mean"], 1), v["n"]]
         for key, v in latency.items()
     ]
-    return table(["Aşama", "Anahtar", "p50 (ms)", "p95 (ms)", "Ortalama (ms)", "Ölçüm"], rows)
+    return table(["Stage", "Key", "p50 (ms)", "p95 (ms)", "Mean (ms)", "Samples"], rows)
 
 
 def error_section(metrics: dict, results: list[dict], examples: int = 3) -> list[str]:
     errors = metrics.get("errors") or {}
     if not errors:
-        return ["Hata etiketi yok."]
+        return ["No error tags."]
     lines = table(
-        ["Hata türü", "Etiket", "Soru sayısı"],
+        ["Error type", "Tag", "Questions"],
         [[ERROR_LABELS.get(tag, tag), f"`{tag}`", count] for tag, count in errors.items()],
     )
     for tag in errors:
         tagged = [r for r in results if tag in (r.get("error_tags") or [])][:examples]
         if not tagged:
             continue
-        lines += ["", f"**{ERROR_LABELS.get(tag, tag)}** (`{tag}`), örnekler:", ""]
+        lines += ["", f"**{ERROR_LABELS.get(tag, tag)}** (`{tag}`), examples:", ""]
         for result in tagged:
             data = result.get("question_data") or {}
             answer_metrics = result.get("answer_metrics") or {}
             details = []
             missing = (answer_metrics.get("facts") or {}).get("missing")
             if missing:
-                details.append(f"eksik bilgi: {', '.join(missing)}")
+                details.append(f"missing facts: {', '.join(missing)}")
             if answer_metrics.get("ungrounded_numbers"):
-                details.append(f"bağlamda olmayan sayılar: {', '.join(answer_metrics['ungrounded_numbers'])}")
+                details.append(f"numbers not in the context: {', '.join(answer_metrics['ungrounded_numbers'])}")
             if result.get("error"):
-                details.append(f"hata: {result['error'][:200]}")
-            lines.append(f"- **S{result['position']}** {cell(result['question'])}")
+                details.append(f"error: {result['error'][:200]}")
+            lines.append(f"- **Q{result['position']}** {cell(result['question'])}")
             if data.get("expected_answer"):
-                lines.append(f"  - beklenen: {cell(data['expected_answer'])}")
+                lines.append(f"  - expected: {cell(data['expected_answer'])}")
             if result.get("answer"):
-                lines.append(f"  - cevap: {cell(result['answer'][:400])}")
+                lines.append(f"  - answer: {cell(result['answer'][:400])}")
             if details:
                 lines.append(f"  - {'; '.join(details)}")
     return lines
@@ -158,51 +160,51 @@ def question_table(results: list[dict]) -> list[str]:
             [
                 result["position"],
                 TYPE_LABELS.get(result.get("question_type"), result.get("question_type") or "–"),
-                retrieval.get("rank") or ("–" if not result.get("retrieval") else "yok"),
-                {True: "evet", False: "HAYIR", None: "–"}[correct],
+                retrieval.get("rank") or ("–" if not result.get("retrieval") else "none"),
+                {True: "yes", False: "NO", None: "–"}[correct],
                 ", ".join(result.get("error_tags") or []) or "–",
                 result["question"],
             ]
         )
-    return table(["#", "Tür", "Sıra", "Doğru", "Hata etiketleri", "Soru"], rows)
+    return table(["#", "Type", "Rank", "Correct", "Error tags", "Question"], rows)
 
 
 def run_header(run: dict) -> list[str]:
     models = run.get("models") or {}
     config = run.get("config") or {}
     lines = [
-        f"- Veri kümesi: {run.get('dataset_name') or '–'}",
-        f"- Durum: `{run.get('status')}`, soru: {run.get('progress_done')}/{run.get('progress_total')}",
-        f"- Başlangıç: {run.get('started_at') or run.get('created_at') or '–'}",
-        f"- Süre: {num((run['duration_ms'] or 0) / 1000, 1)} sn" if run.get("duration_ms") else "- Süre: –",
-        f"- Seçenekler (`RagOptions`): {options_line(run.get('options'))}",
-        f"- Modeller: cevap `{models.get('llm') or '–'}`, embedding `{models.get('embed') or '–'}`, "
-        f"hakem `{models.get('judge') or '–'}`",
-        f"- Kapsam: {'arama + cevap kalitesi' if config.get('with_answers') else 'yalnızca arama'}",
+        f"- Dataset: {run.get('dataset_name') or '–'}",
+        f"- Status: `{run.get('status')}`, questions: {run.get('progress_done')}/{run.get('progress_total')}",
+        f"- Started: {run.get('started_at') or run.get('created_at') or '–'}",
+        f"- Duration: {num((run['duration_ms'] or 0) / 1000, 1)} s" if run.get("duration_ms") else "- Duration: –",
+        f"- Options (`RagOptions`): {options_line(run.get('options'))}",
+        f"- Models: answer `{models.get('llm') or '–'}`, embedding `{models.get('embed') or '–'}`, "
+        f"judge `{models.get('judge') or '–'}`",
+        f"- Scope: {'search + answer quality' if config.get('with_answers') else 'search only'}",
     ]
     if run.get("error"):
-        lines.append(f"- Not: {run['error']}")
+        lines.append(f"- Note: {run['error']}")
     return lines
 
 
 def run_report(run: dict, results: list[dict]) -> str:
     metrics = run.get("metrics") or {}
     answers = metrics.get("answers") or {}
-    lines = [f"# Değerlendirme: {run.get('name')}", "", *run_header(run), ""]
-    lines += ["## Arama metrikleri", "", *_metric_table(metrics.get("retrieval"), RETRIEVAL_ROWS), ""]
-    lines += ["## Cevap kalitesi", "", *_metric_table(metrics.get("answers"), ANSWER_ROWS), ""]
+    lines = [f"# Evaluation: {run.get('name')}", "", *run_header(run), ""]
+    lines += ["## Search metrics", "", *_metric_table(metrics.get("retrieval"), RETRIEVAL_ROWS), ""]
+    lines += ["## Answer quality", "", *_metric_table(metrics.get("answers"), ANSWER_ROWS), ""]
     if answers:
         lines += [
-            f"Bağlam cevabı içerdiği halde cevabın yanlış olduğu soru: "
+            f"Questions answered wrong although the context contained the answer: "
             f"**{answers.get('retrieval_ok_answer_wrong')}** / {answers.get('retrieval_ok')}.",
             "",
         ]
     if metrics:
-        lines += ["## Soru türüne göre kırılım", "", *type_breakdown(metrics), ""]
-        lines += ["## Aşama gecikmeleri", "", *latency_table(metrics), ""]
-        lines += ["## Hata türleri", "", *error_section(metrics, results), ""]
+        lines += ["## Breakdown by question type", "", *type_breakdown(metrics), ""]
+        lines += ["## Stage latencies", "", *latency_table(metrics), ""]
+        lines += ["## Error types", "", *error_section(metrics, results), ""]
     if results:
-        lines += ["## Soru bazında sonuçlar", "", *question_table(results), ""]
+        lines += ["## Results per question", "", *question_table(results), ""]
     return "\n".join(lines)
 
 
@@ -224,13 +226,13 @@ def experiment_rows(runs: list[dict]) -> list[dict]:
         fingerprint = run.get("fingerprint")
         if fingerprint:
             if fingerprint in first_by_fingerprint:
-                same = f"Arama sonuçları \"{first_by_fingerprint[fingerprint]}\" ile birebir aynı"
+                same = f"Search results identical to \"{first_by_fingerprint[fingerprint]}\""
                 note = f"{same}; {note}" if note else same
             else:
                 first_by_fingerprint[fingerprint] = run.get("name") or str(run.get("id"))
         # Notes left by the pipeline (e.g. reranker service down): the option may be requested but not applied.
         for text, count in list((metrics.get("pipeline_notes") or {}).items())[:2]:
-            extra_note = f"{text} ({count} soru)"
+            extra_note = f"{text} ({count} questions)"
             note = f"{note}; {extra_note}" if note else extra_note
         rows.append(
             {
@@ -267,8 +269,8 @@ def experiment_rows(runs: list[dict]) -> list[dict]:
 
 def experiment_table(rows: list[dict]) -> list[str]:
     headers = [
-        "#", "Yapılandırma", "Durum", "İsabet@1", "İsabet@3", "İsabet@K", "MRR", "nDCG", "Recall",
-        "Bağlam tam", "Doğruluk", "Sadakat", "Atıf", "p50 toplam (ms)", "Not",
+        "#", "Configuration", "Status", "Hit@1", "Hit@3", "Hit@K", "MRR", "nDCG", "Recall",
+        "Context complete", "Correctness", "Faithfulness", "Citation", "p50 total (ms)", "Note",
     ]  # fmt: skip
     body = [
         [
@@ -295,11 +297,11 @@ def experiment_table(rows: list[dict]) -> list[str]:
 
 def experiment_report(experiment: dict, runs: list[dict]) -> str:
     lines = [
-        f"# Deney matrisi: {experiment.get('name')}",
+        f"# Experiment matrix: {experiment.get('name')}",
         "",
-        f"- Veri kümesi: {experiment.get('dataset_name') or '–'}",
-        f"- Oluşturma: {experiment.get('created_at')}",
-        f"- Yapılandırma sayısı: {len(runs)}",
+        f"- Dataset: {experiment.get('dataset_name') or '–'}",
+        f"- Created: {experiment.get('created_at')}",
+        f"- Configurations: {len(runs)}",
         "",
         *experiment_table(experiment_rows(runs)),
         "",
@@ -313,21 +315,21 @@ def experiment_report(experiment: dict, runs: list[dict]) -> str:
 def comparison_report(comparison: dict) -> str:
     base, candidate = comparison["base"], comparison["candidate"]
     lines = [
-        f"# Karşılaştırma: {base.get('name')} → {candidate.get('name')}",
+        f"# Comparison: {base.get('name')} → {candidate.get('name')}",
         "",
-        f"- Taban: {base.get('name')} ({options_line(base.get('options'))})",
-        f"- Aday: {candidate.get('name')} ({options_line(candidate.get('options'))})",
+        f"- Baseline: {base.get('name')} ({options_line(base.get('options'))})",
+        f"- Candidate: {candidate.get('name')} ({options_line(candidate.get('options'))})",
     ]
     changes = comparison.get("option_changes") or {}
     if changes:
         changed = ", ".join(f"`{k}`: {v['base']} → {v['candidate']}" for k, v in changes.items())
-        lines.append(f"- Değişen seçenekler: {changed}")
+        lines.append(f"- Changed options: {changed}")
     if comparison.get("same_retrieval"):
-        lines.append("- Arama sonuçları iki çalıştırmada birebir aynı.")
-    lines += ["", "## Metrik farkları", ""]
-    marks = {True: "iyileşti", False: "geriledi", None: ""}
+        lines.append("- Search results are identical in the two runs.")
+    lines += ["", "## Metric differences", ""]
+    marks = {True: "improved", False: "regressed", None: ""}
     lines += table(
-        ["Metrik", "Taban", "Aday", "Fark", ""],
+        ["Metric", "Baseline", "Candidate", "Difference", ""],
         [
             [f"`{m['metric']}`", num(m["base"]), num(m["candidate"]), num(m["delta"]), marks[m["better"]]]
             for m in comparison["metrics"]
@@ -336,26 +338,26 @@ def comparison_report(comparison: dict) -> str:
     questions = comparison["questions"]
     lines += [
         "",
-        "## Sorular",
+        "## Questions",
         "",
-        f"- Eşleşen soru: {questions['matched']}",
-        f"- Arama: {questions['retrieval']['improved']} iyileşti, {questions['retrieval']['regressed']} geriledi",
-        f"- Cevap: {questions['answer']['improved']} iyileşti, {questions['answer']['regressed']} geriledi",
+        f"- Matched questions: {questions['matched']}",
+        f"- Search: {questions['retrieval']['improved']} improved, {questions['retrieval']['regressed']} regressed",
+        f"- Answer: {questions['answer']['improved']} improved, {questions['answer']['regressed']} regressed",
         "",
     ]
-    for title, key in (("Gerileyen sorular", "regressed"), ("İyileşen sorular", "improved")):
+    for title, key in (("Regressed questions", "regressed"), ("Improved questions", "improved")):
         items = questions[key]
         lines += [f"### {title} ({len(items)})", ""]
         if not items:
-            lines += ["Yok.", ""]
+            lines += ["None.", ""]
             continue
         lines += table(
-            ["#", "Tür", "Sıra (taban → aday)", "Doğru (taban → aday)", "Soru"],
+            ["#", "Type", "Rank (baseline → candidate)", "Correct (baseline → candidate)", "Question"],
             [
                 [
                     q["position"],
                     TYPE_LABELS.get(q["question_type"], q["question_type"] or "–"),
-                    f"{q['base']['rank'] or 'yok'} → {q['candidate']['rank'] or 'yok'}",
+                    f"{q['base']['rank'] or 'none'} → {q['candidate']['rank'] or 'none'}",
                     f"{_yn(q['base']['correct'])} → {_yn(q['candidate']['correct'])}",
                     q["question"],
                 ]
@@ -367,4 +369,4 @@ def comparison_report(comparison: dict) -> str:
 
 
 def _yn(value: bool | None) -> str:
-    return {True: "evet", False: "hayır", None: "–"}[value]
+    return {True: "yes", False: "no", None: "–"}[value]

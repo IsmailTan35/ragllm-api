@@ -24,7 +24,7 @@ def test_registry():
         assert isinstance(store, VectorStore) and store.name == name
     assert vectorstores.get("pgvector").supports_native_hybrid is False
     assert vectorstores.get("qdrant").supports_native_hybrid is True
-    with pytest.raises(ValueError, match="Geçersiz vektör deposu"):
+    with pytest.raises(ValueError, match="Invalid vector store"):
         vectorstores.get("faiss")
 
 
@@ -48,7 +48,7 @@ def test_native_hybrid_is_optional():
 
     store = Minimal()
     assert asyncio.run(store.search([0.1], limit=1)) == [VectorHit(1, 0.5)]
-    with pytest.raises(VectorStoreError, match="desteklemiyor"):
+    with pytest.raises(VectorStoreError, match="does not support"):
         asyncio.run(store.native_hybrid([0.1], SparseVector([], []), limit=1))
 
 
@@ -146,7 +146,7 @@ def test_qdrant_errors_become_vector_store_error(monkeypatch):
     def refuse(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("bağlantı reddedildi")
 
-    with pytest.raises(VectorStoreError, match="ulaşılamıyor"):
+    with pytest.raises(VectorStoreError, match="Cannot reach Qdrant"):
         asyncio.run(_store_with(refuse, monkeypatch).search([0.1], limit=1))
 
     def missing(request: httpx.Request) -> httpx.Response:
@@ -166,7 +166,7 @@ def test_qdrant_status_when_down_does_not_raise(monkeypatch):
         raise httpx.ConnectError("bağlantı reddedildi")
 
     status = asyncio.run(_store_with(refuse, monkeypatch).status())
-    assert status["available"] is False and "ulaşılamıyor" in status["error"]
+    assert status["available"] is False and "Cannot reach Qdrant" in status["error"]
 
 
 # ---------------------------------------------------------------- sparse vectors

@@ -119,4 +119,4 @@ def extract_pages(path: Path, on_progress: ProgressFn | None = None) -> tuple[Pa
             on_progress("ocr", 0, 1)
         with Image.open(path) as image:
             return [(None, _ocr(image.convert("RGB")))], True
-    raise ValueError(f"Desteklenmeyen dosya türü: {ext}")
+    raise ValueError(f"Unsupported file type: {ext}")

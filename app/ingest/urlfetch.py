@@ -28,7 +28,7 @@ from ..config import settings
 
 MAX_REDIRECTS = 5
 MAX_URL_LENGTH = 2000
-USER_AGENT = "RagLLM/1.0 (yerel belge aktarici)"
+USER_AGENT = "RagLLM/1.0 (local document importer)"
 ACCEPT = "text/html,application/xhtml+xml,text/plain;q=0.9,text/markdown;q=0.9,application/pdf;q=0.8,*/*;q=0.1"
 
 # Content type → file extension to store under. Types not in the list are rejected.
@@ -81,37 +81,37 @@ def is_public_ip(ip: IPAddress) -> bool:
 def validate_url(url: str) -> tuple[str, str, int]:
     """Validates the address; returns (scheme, host, port). Does no network access."""
     if not isinstance(url, str) or not url.strip():
-        raise UrlError("Adres boş.")
+        raise UrlError("The address is empty.")
     url = url.strip()
     if len(url) > MAX_URL_LENGTH:
-        raise UrlError("Adres çok uzun.")
+        raise UrlError("The address is too long.")
     try:
         parts = urlsplit(url)
         port = parts.port
     except ValueError as exc:
-        raise UrlError(f"Adres çözümlenemedi: {exc}") from exc
+        raise UrlError(f"The address could not be parsed: {exc}") from exc
     scheme = parts.scheme.lower()
     if scheme not in ("http", "https"):
-        raise UrlError("Yalnızca http ve https adresleri kabul edilir.")
+        raise UrlError("Only http and https addresses are accepted.")
     if parts.username is not None or parts.password is not None:
-        raise UrlError("Kullanıcı adı ya da parola içeren adresler kabul edilmez.")
+        raise UrlError("Addresses containing a user name or password are not accepted.")
     host = (parts.hostname or "").rstrip(".").lower()
     if not host:
-        raise UrlError("Adreste ana makine adı yok.")
+        raise UrlError("The address has no host name.")
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        raise UrlError("İç ağ adreslerine istek atılamaz.")
+        raise UrlError("Requests to internal network addresses are not allowed.")
     # A host written as an IP is checked directly (without going to DNS).
     try:
         literal = ipaddress.ip_address(host)
     except ValueError:
         literal = None
     if literal is not None and not is_public_ip(literal):
-        raise UrlError("İç ağ adreslerine istek atılamaz.")
+        raise UrlError("Requests to internal network addresses are not allowed.")
     if literal is None:
         try:
             host = host.encode("idna").decode("ascii")  # domain names with Turkish characters
         except UnicodeError as exc:
-            raise UrlError("Ana makine adı geçersiz.") from exc
+            raise UrlError("The host name is invalid.") from exc
     return scheme, host, port or (443 if scheme == "https" else 80)
 
 
@@ -120,7 +120,7 @@ async def resolve_host(host: str, port: int) -> list[IPAddress]:
     try:
         infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (socket.gaierror, UnicodeError) as exc:
-        raise UrlError(f"Ana makine adı çözülemedi: {host}", 502) from exc
+        raise UrlError(f"The host name could not be resolved: {host}", 502) from exc
     addresses: list[IPAddress] = []
     for info in infos:
         # In IPv6 the address can carry a zone, as in "fe80::1%eth0".
@@ -134,9 +134,9 @@ async def checked_address(host: str, port: int, resolver: Resolver) -> IPAddress
     """Resolves the host; if all addresses are public, returns the one to connect to (IPv4 preferred)."""
     addresses = await resolver(host, port)
     if not addresses:
-        raise UrlError(f"Ana makine adı çözülemedi: {host}", 502)
+        raise UrlError(f"The host name could not be resolved: {host}", 502)
     if not all(is_public_ip(ip) for ip in addresses):
-        raise UrlError("İç ağ adreslerine istek atılamaz.")
+        raise UrlError("Requests to internal network addresses are not allowed.")
     return next((ip for ip in addresses if ip.version == 4), addresses[0])
 
 
@@ -188,7 +188,7 @@ async def fetch_url(
             target, headers, extensions = _pinned_request(current, scheme, host, port, ip)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise UrlError("Sayfa süre sınırı içinde indirilemedi.", 504)
+                raise UrlError("The page could not be downloaded within the time limit.", 504)
             try:
                 async with asyncio.timeout(remaining):
                     async with client.stream(
@@ -197,35 +197,35 @@ async def fetch_url(
                         if response.status_code in (301, 302, 303, 307, 308):
                             location = response.headers.get("location")
                             if not location:
-                                raise UrlError("Yönlendirme cevabında hedef adres yok.", 502)
+                                raise UrlError("The redirect response has no target address.", 502)
                             current = urljoin(current, location)
                             continue
                         if response.status_code >= 400:
-                            raise UrlError(f"Sayfa indirilemedi: HTTP {response.status_code}", 502)
+                            raise UrlError(f"The page could not be downloaded: HTTP {response.status_code}", 502)
                         media, charset = _content_type(response)
                         if media not in CONTENT_TYPES:
                             raise UrlError(
-                                f"Desteklenmeyen içerik türü: {media or 'bilinmiyor'} "
-                                "(HTML, düz metin, Markdown ya da PDF olmalı).",
+                                f"Unsupported content type: {media or 'unknown'} "
+                                "(must be HTML, plain text, Markdown or PDF).",
                                 415,
                             )
                         limit_mb = max_bytes / (1024 * 1024)
                         declared = response.headers.get("content-length", "")
                         if declared.isdigit() and int(declared) > max_bytes:
-                            raise UrlError(f"Sayfa {limit_mb:g} MB sınırını aşıyor.", 413)
+                            raise UrlError(f"The page exceeds the {limit_mb:g} MB limit.", 413)
                         body = bytearray()
                         # aiter_bytes yields the body decompressed: the limit applies to the decompressed size.
                         async for chunk in response.aiter_bytes():
                             body.extend(chunk)
                             if len(body) > max_bytes:
-                                raise UrlError(f"Sayfa {limit_mb:g} MB sınırını aşıyor.", 413)
+                                raise UrlError(f"The page exceeds the {limit_mb:g} MB limit.", 413)
                         if not body:
-                            raise UrlError("Sayfa boş.", 502)
+                            raise UrlError("The page is empty.", 502)
                         return FetchedPage(current, bytes(body), media, charset, CONTENT_TYPES[media])
             except TimeoutError as exc:
-                raise UrlError("Sayfa süre sınırı içinde indirilemedi.", 504) from exc
+                raise UrlError("The page could not be downloaded within the time limit.", 504) from exc
             except httpx.TimeoutException as exc:
-                raise UrlError("Sayfa süre sınırı içinde indirilemedi.", 504) from exc
+                raise UrlError("The page could not be downloaded within the time limit.", 504) from exc
             except httpx.HTTPError as exc:
-                raise UrlError(f"Sayfa indirilemedi: {type(exc).__name__}: {exc}", 502) from exc
-    raise UrlError(f"Çok fazla yönlendirme (en fazla {MAX_REDIRECTS}).", 502)
+                raise UrlError(f"The page could not be downloaded: {type(exc).__name__}: {exc}", 502) from exc
+    raise UrlError(f"Too many redirects (at most {MAX_REDIRECTS}).", 502)

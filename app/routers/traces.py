@@ -15,7 +15,7 @@ from ..rag.pipeline import RagOptions
 from . import _chat_service as service
 from . import _settings_store as store
 
-router = APIRouter(prefix="/api/traces", tags=["izleme"])
+router = APIRouter(prefix="/api/traces", tags=["traces"])
 
 _FEEDBACK = "(SELECT CASE WHEN f.rating > 0 THEN 'up' ELSE 'down' END FROM feedback f WHERE f.trace_id = t.id LIMIT 1)"
 # The current list fields + additions (feedback, no_answer, interrupted, warning_count, replay_of).
@@ -135,7 +135,7 @@ async def list_trace_models():
 async def get_trace(trace_id: UUID):
     trace = await tracing.get_trace(trace_id)
     if trace is None:
-        raise HTTPException(404, "İz bulunamadı")
+        raise HTTPException(404, "Trace not found")
     feedback = await db.fetch_one(
         "SELECT CASE WHEN rating > 0 THEN 'up' ELSE 'down' END AS rating, reason, comment, updated_at "
         "FROM feedback WHERE trace_id = %s LIMIT 1",
@@ -149,7 +149,7 @@ async def get_trace(trace_id: UUID):
 async def delete_trace(trace_id: UUID):
     """Deletes a single trace (e.g. replay attempts). The conversation's messages are not affected."""
     if not await db.execute("DELETE FROM traces WHERE id = %s", (trace_id,)):
-        raise HTTPException(404, "İz bulunamadı")
+        raise HTTPException(404, "Trace not found")
 
 
 class ReplayRequest(BaseModel):
@@ -171,7 +171,7 @@ async def replay_trace(trace_id: UUID, body: ReplayRequest | None = None):
     body = body or ReplayRequest()
     trace = await tracing.get_trace(trace_id)
     if trace is None:
-        raise HTTPException(404, "İz bulunamadı")
+        raise HTTPException(404, "Trace not found")
     recorded_generation = ((trace["extra"] or {}).get("generation") or {}).get("options")
     effective = await store.effective(
         body.options,

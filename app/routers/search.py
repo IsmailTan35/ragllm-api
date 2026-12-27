@@ -21,7 +21,7 @@ from ..vectorstores import StoreName, VectorStoreError, sync
 from ..vectorstores import qdrant as qdrant_store
 
 log = logging.getLogger(__name__)
-router = APIRouter(prefix="/api", tags=["arama"])
+router = APIRouter(prefix="/api", tags=["search"])
 
 _sync_task: asyncio.Task | None = None
 

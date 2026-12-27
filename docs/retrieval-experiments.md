@@ -22,7 +22,7 @@ $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Get-Content eval\questions.jsonl -Encoding utf8 | docker compose exec -T backend python -m scripts.bench_retrieval --preset modes --preset rerank --preset expansion --preset stores
 ```
 
-`--first 30` measures only set A, `--skip 30` only set B; `--config "ad:anahtar=değer,..."` (name:key=value,...) adds a single configuration. The options are listed at the top of the script.
+`--first 30` measures only set A, `--skip 30` only set B; `--config "name:key=value,..."` adds a single configuration. The options are listed at the top of the script.
 
 ## Summary
 

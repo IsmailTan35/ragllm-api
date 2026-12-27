@@ -284,10 +284,10 @@ def test_score_errors(monkeypatch):
         raise httpx.ConnectError("bağlantı reddedildi")
 
     _reranker_client(refuse, monkeypatch)
-    with pytest.raises(reranker.RerankerError, match="ulaşılamıyor"):
+    with pytest.raises(reranker.RerankerError, match="unreachable"):
         asyncio.run(reranker.score("soru", ["a"]))
     # While the service is down, a request right after is skipped without trying to connect.
-    with pytest.raises(reranker.RerankerError, match="yakın zamanda"):
+    with pytest.raises(reranker.RerankerError, match="tried recently"):
         asyncio.run(reranker.score("soru", ["a"]))
     assert len(attempts) == 1
 

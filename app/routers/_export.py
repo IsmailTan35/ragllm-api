@@ -10,11 +10,11 @@ EXPORT_FORMAT = "ragllm.conversation"
 EXPORT_VERSION = 1
 SNIPPET_CHARS = 160
 
-ROLE_TITLES = {"user": "Kullanıcı", "assistant": "Asistan"}
+ROLE_TITLES = {"user": "User", "assistant": "Assistant"}
 INTERRUPTED_LABELS = {
-    "client_disconnected": "bağlantı kesildiği için yarıda kaldı",
-    "timeout": "zaman aşımı nedeniyle yarıda kaldı",
-    "error": "hata nedeniyle yarıda kaldı",
+    "client_disconnected": "was interrupted because the connection was lost",
+    "timeout": "was interrupted by a timeout",
+    "error": "was interrupted by an error",
 }
 
 
@@ -30,11 +30,11 @@ def _one_line(text: str, limit: int = SNIPPET_CHARS) -> str:
 
 
 def source_line(source: dict) -> str:
-    """`[1] dosya.md, sayfa 3 (atıf yapıldı): "parçanın başı…"`"""
+    """`[1] file.md, page 3 (cited): "start of the chunk…"`"""
     where = source.get("filename") or "?"
     if source.get("page"):
-        where += f", sayfa {source['page']}"
-    used = " (atıf yapıldı)" if source.get("used") else ""
+        where += f", page {source['page']}"
+    used = " (cited)" if source.get("used") else ""
     snippet = _one_line(source.get("snippet") or "")
     return f"[{source.get('n')}] {where}{used}" + (f': "{snippet}"' if snippet else "")
 
@@ -69,10 +69,10 @@ def to_markdown(conversation: dict, messages: list[dict], exported_at: datetime)
     lines = [
         f"# {conversation['title']}",
         "",
-        f"- Oluşturulma: {_time(conversation.get('created_at'))}",
-        f"- Son güncelleme: {_time(conversation.get('updated_at'))}",
-        f"- Dışa aktarma: {_time(exported_at)}",
-        f"- Mesaj sayısı: {len(messages)}",
+        f"- Created: {_time(conversation.get('created_at'))}",
+        f"- Last updated: {_time(conversation.get('updated_at'))}",
+        f"- Exported: {_time(exported_at)}",
+        f"- Messages: {len(messages)}",
     ]
     for message in messages:
         meta = message.get("meta") or {}
@@ -82,21 +82,21 @@ def to_markdown(conversation: dict, messages: list[dict], exported_at: datetime)
             details.append(str(meta["model"]))
         lines += ["", f"## {title} ({', '.join(d for d in details if d)})", "", message["content"].strip()]
         if meta.get("interrupted"):
-            label = INTERRUPTED_LABELS.get(meta["interrupted"], "yarıda kaldı")
-            lines += ["", f"_Bu cevap {label}._"]
+            label = INTERRUPTED_LABELS.get(meta["interrupted"], "was interrupted")
+            lines += ["", f"_This answer {label}._"]
         sources = message.get("sources") or []
         if sources:
-            lines += ["", "**Kaynaklar**", ""]
+            lines += ["", "**Sources**", ""]
             lines += [f"- {source_line(source)}" for source in sources]
         warnings = meta.get("warnings") or []
         if warnings:
-            lines += ["", "**Uyarılar**", ""]
+            lines += ["", "**Warnings**", ""]
             lines += [f"- {warning.get('message') or warning.get('type')}" for warning in warnings]
         feedback = message.get("feedback")
         if feedback:
-            text = "beğenildi" if feedback.get("rating") == "up" else "beğenilmedi"
+            text = "liked" if feedback.get("rating") == "up" else "disliked"
             extra = ", ".join(str(x) for x in (feedback.get("reason"), feedback.get("comment")) if x)
-            lines += ["", f"_Geri bildirim: {text}" + (f" ({extra})" if extra else "") + "_"]
+            lines += ["", f"_Feedback: {text}" + (f" ({extra})" if extra else "") + "_"]
     return "\n".join(lines) + "\n"
 
 
@@ -104,5 +104,5 @@ def filename(title: str, extension: str) -> str:
     """Download name: ASCII letters, digits and hyphens only (so it can be written safely into an HTTP header)."""
     table = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
     slug = "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in title.translate(table).lower())
-    slug = "-".join(part for part in slug.split("-") if part)[:50] or "sohbet"
+    slug = "-".join(part for part in slug.split("-") if part)[:50] or "conversation"
     return f"{slug}.{extension}"

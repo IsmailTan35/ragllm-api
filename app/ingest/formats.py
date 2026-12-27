@@ -179,7 +179,7 @@ def epub(path: Path) -> Pages:
     try:
         archive = zipfile.ZipFile(path)
     except zipfile.BadZipFile as exc:
-        raise ValueError("EPUB dosyası açılamadı (geçerli bir zip değil).") from exc
+        raise ValueError("The EPUB file could not be opened (not a valid zip).") from exc
     with archive:
         try:
             container = ElementTree.fromstring(archive.read("META-INF/container.xml"))
@@ -187,7 +187,9 @@ def epub(path: Path) -> Pages:
             opf_path = rootfiles[0].attrib["full-path"]
             package = ElementTree.fromstring(archive.read(opf_path))
         except (KeyError, IndexError, ElementTree.ParseError) as exc:
-            raise ValueError("EPUB yapısı okunamadı (container.xml ya da paket dosyası eksik/bozuk).") from exc
+            raise ValueError(
+                "The EPUB structure could not be read (container.xml or the package file is missing/broken)."
+            ) from exc
 
         manifest = {item.attrib.get("id"): item.attrib for item in _children(package, "item")}
         base = posixpath.dirname(opf_path)
@@ -205,12 +207,12 @@ def epub(path: Path) -> Pages:
                 continue
             total += archive.getinfo(name).file_size
             if total > EPUB_MAX_UNCOMPRESSED:
-                raise ValueError("EPUB açıldığında boyut sınırını aşıyor.")
+                raise ValueError("The EPUB exceeds the size limit when unpacked.")
             _title, text = html_to_text(archive.read(name), main_only=False)
             if text:
                 pages.append((len(pages) + 1, text))
     if not pages:
-        raise ValueError("EPUB içinde okunabilir bölüm bulunamadı.")
+        raise ValueError("No readable chapter found in the EPUB.")
     return pages
 
 

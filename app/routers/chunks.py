@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Path, Query
 
 from .. import db
 
-router = APIRouter(prefix="/api", tags=["parçalar"])
+router = APIRouter(prefix="/api", tags=["chunks"])
 
 # The embedding and tsv are deliberately not returned (large and meaningless for the UI).
 COLUMNS = (
@@ -20,12 +20,12 @@ async def list_chunks(
     document_id: UUID,
     limit: int = Query(default=20, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    page: int | None = Query(default=None, description="Yalnızca bu sayfanın (slayt / çalışma sayfası) parçaları."),
-    q: str | None = Query(default=None, max_length=200, description="Parça metninde geçen ifade."),
+    page: int | None = Query(default=None, description="Only the chunks of this page (slide / worksheet)."),
+    q: str | None = Query(default=None, max_length=200, description="Text that appears in the chunk."),
 ):
     document = await db.fetch_one("SELECT id, filename, status FROM documents WHERE id = %s", (document_id,))
     if document is None:
-        raise HTTPException(404, "Belge bulunamadı")
+        raise HTTPException(404, "Document not found")
     where = ["c.document_id = %(document_id)s"]
     params: dict = {"document_id": document_id, "limit": limit, "offset": offset}
     if page is not None:
@@ -50,7 +50,7 @@ async def get_chunk(
     """The chunk and the previous/next `neighbors` chunks in the same document (in document order)."""
     chunk = await db.fetch_one(f"SELECT {COLUMNS} FROM chunks c WHERE c.id = %s", (chunk_id,))
     if chunk is None:
-        raise HTTPException(404, "Parça bulunamadı")
+        raise HTTPException(404, "Chunk not found")
     document = await db.fetch_one(
         "SELECT id, filename, status, chunk_count FROM documents WHERE id = %s", (chunk["document_id"],)
     )

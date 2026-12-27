@@ -18,7 +18,7 @@ def get(name: str) -> VectorStore:
     try:
         return STORES[name]
     except KeyError:
-        raise ValueError(f"Geçersiz vektör deposu: {name!r} (geçerli: {', '.join(NAMES)})") from None
+        raise ValueError(f"Invalid vector store: {name!r} (valid: {', '.join(NAMES)})") from None
 
 
 __all__ = [

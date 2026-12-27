@@ -125,7 +125,7 @@ def test_plan_skips_invalid_value_and_duplicates():
     assert "top_k" in entries[1]["skip_reason"]
     assert entries[2]["label"] == "anahtar"
     assert "label" not in entries[2]["requested"]
-    assert "daha önce var: anahtar" in entries[3]["skip_reason"]
+    assert "already in the list: anahtar" in entries[3]["skip_reason"]
 
 
 def test_plan_combines_configs_and_grid_and_limits():
@@ -206,7 +206,7 @@ def test_unanswerable_line():
     ],
 )
 def test_invalid_lines_report_line_number(line):
-    with pytest.raises(dataset.DatasetError, match="satır 2"):
+    with pytest.raises(dataset.DatasetError, match="line 2"):
         dataset.parse_jsonl('{"question": "ilk"}\n' + line)
 
 
@@ -230,8 +230,8 @@ def test_jsonl_round_trip_keeps_legacy_fields():
 
 
 def test_report_formatting_helpers():
-    assert report.rate({"rate": 0.9, "count": 27, "total": 30}) == "27/30 (%90)"
-    assert report.rate(0.95) == "0,950"
+    assert report.rate({"rate": 0.9, "count": 27, "total": 30}) == "27/30 (90%)"
+    assert report.rate(0.95) == "0.950"
     assert report.rate(None) == "–"
     assert report.table(["a", "b"], [["x|y", None]]) == ["| a | b |", "|---|---|", "| x\\|y | – |"]
 
@@ -242,14 +242,14 @@ def test_experiment_rows_flag_identical_retrieval_and_skips():
          "metrics": {"retrieval": {"k": 6, "mrr": 0.9}}},
         {"id": 2, "name": "rerank=true", "status": "completed", "fingerprint": "f1", "experiment_position": 2,
          "metrics": {"retrieval": {"k": 6, "mrr": 0.9}, "pipeline_notes": {"rerank.error: kapalı": 30}}},
-        {"id": 3, "name": "olmayan=1", "status": "skipped", "error": "RagOptions içinde olmayan seçenek: olmayan",
+        {"id": 3, "name": "olmayan=1", "status": "skipped", "error": "Option not in RagOptions: olmayan",
          "experiment_position": 3},
     ]  # fmt: skip
     rows = report.experiment_rows(runs)
     assert rows[0]["note"] is None
-    assert 'Arama sonuçları "mode=hybrid" ile birebir aynı' in rows[1]["note"]
-    assert "rerank.error: kapalı (30 soru)" in rows[1]["note"]
-    assert rows[2]["note"].startswith("RagOptions içinde olmayan seçenek")
+    assert 'Search results identical to "mode=hybrid"' in rows[1]["note"]
+    assert "rerank.error: kapalı (30 questions)" in rows[1]["note"]
+    assert rows[2]["note"].startswith("Option not in RagOptions")
     assert "| 3 | olmayan=1 | skipped |" in "\n".join(report.experiment_table(rows))
 
 

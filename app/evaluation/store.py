@@ -290,7 +290,7 @@ async def fail_stale_runs() -> int:
     """Sets runs whose process has died (stale heartbeat) to `failed`."""
     return await db.execute(
         "UPDATE eval_runs SET status = 'failed', finished_at = now(), "
-        "error = 'Çalıştıran süreç yanıt vermiyor (yeniden başlatılmış ya da kapanmış olabilir).' "
+        "error = 'The process running it is not responding (it may have been restarted or shut down).' "
         "WHERE status IN ('queued', 'running') AND heartbeat_at < now() - make_interval(mins => %s)",
         (STALE_MINUTES,),
     )

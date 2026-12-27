@@ -17,15 +17,15 @@ from ..llm import ollama
 from . import _settings_store as store
 from ._chat_service import encode_event
 
-router = APIRouter(prefix="/api/models", tags=["modeller"])
+router = APIRouter(prefix="/api/models", tags=["models"])
 
 MODEL_NAME = r"^[A-Za-z0-9][A-Za-z0-9._/:\-]{0,199}$"
 
 EMBEDDING_LOCKED = (
-    "Embedding modeli bu uç noktadan değiştirilemez. Vektör boyutu (EMBED_DIM={dim}) tablo şemasına "
-    "yazılıdır ve farklı modellerin vektörleri birbiriyle karşılaştırılamaz; model değişirse kayıtlı tüm "
-    "parçaların yeniden embedding'i gerekir. Değiştirmek için .env içinde EMBED_MODEL ve EMBED_DIM "
-    "değerlerini güncelleyin, veritabanını sıfırlayın ve belgeleri yeniden yükleyin (README: Changing models)."
+    "The embedding model cannot be changed from this endpoint. The vector size (EMBED_DIM={dim}) is part of "
+    "the table schema and vectors from different models cannot be compared; if the model changes, every "
+    "stored chunk must be embedded again. To change it, update EMBED_MODEL and EMBED_DIM in .env, "
+    "reset the database and upload the documents again (README: Changing models)."
 )
 
 
@@ -108,21 +108,23 @@ async def set_default(body: DefaultRequest):
         raise HTTPException(
             404,
             {
-                "message": f'"{body.chat_model}" modeli indirilmemiş. Önce POST /api/models/pull ile indirin.',
+                "message": f'Model "{body.chat_model}" is not downloaded. Pull it first with POST /api/models/pull.',
                 "code": "model_not_found",
             },
         )
     if model["kind"] != "chat":
         raise HTTPException(
-            409, {"message": f'"{model["name"]}" bir embedding modelidir; cevap üretemez.', "code": "not_a_chat_model"}
+            409,
+            {"message": f'"{model["name"]}" is an embedding model; it cannot answer.', "code": "not_a_chat_model"},
         )
     if not model["fits_gpu"] and not body.force:
         gb = (model["vram_bytes"] or 0) / 1024**3
         raise HTTPException(
             409,
             {
-                "message": f'"{model["name"]}" yaklaşık {gb:.1f} GB VRAM ister; {ollama.GPU_VRAM_GB:g} GB karta '
-                "sığmayabilir ve CPU'ya taşarak çok yavaşlar. Yine de seçmek için force=true gönderin.",
+                "message": f'"{model["name"]}" needs about {gb:.1f} GB of VRAM; it may not fit a '
+                f"{ollama.GPU_VRAM_GB:g} GB card and becomes very slow when it spills over to the CPU. "
+                "Send force=true to select it anyway.",
                 "code": "model_too_large",
             },
         )
@@ -182,14 +184,14 @@ async def pull_model(body: PullRequest):
 async def delete_model(name: str):
     """Deletes the model from Ollama. The embedding model and the default chat model cannot be deleted."""
     if not re.match(MODEL_NAME, name):
-        raise HTTPException(422, "Geçersiz model adı")
+        raise HTTPException(422, "Invalid model name")
     defaults = await _defaults()
     if ollama.same_model(name, defaults["embedding_model"]):
         raise HTTPException(
             409,
             {
-                "message": "Embedding modeli silinemez: kayıtlı tüm parçaların vektörleri bu modelle üretildi; "
-                "silinirse arama ve belge yükleme çalışmaz.",
+                "message": "The embedding model cannot be deleted: every stored chunk's vector was made with it; "
+                "without it, search and document upload stop working.",
                 "code": "embedding_model_locked",
             },
         )
@@ -197,15 +199,15 @@ async def delete_model(name: str):
         raise HTTPException(
             409,
             {
-                "message": "Varsayılan sohbet modeli silinemez. Önce başka bir modeli varsayılan yapın "
-                "(PUT /api/models/default); LLM_MODEL ortam değişkenindeki model de korunur.",
+                "message": "The default chat model cannot be deleted. Make another model the default first "
+                "(PUT /api/models/default); the model in the LLM_MODEL environment variable is protected too.",
                 "code": "default_model_in_use",
             },
         )
     try:
         model = await ollama.find_model(name)
         if model is None:
-            raise HTTPException(404, {"message": f'"{name}" modeli indirilmemiş.', "code": "model_not_found"})
+            raise HTTPException(404, {"message": f'Model "{name}" is not downloaded.', "code": "model_not_found"})
         await ollama.delete_model(model["name"])
     except ollama.OllamaError as exc:
         raise _unavailable(exc) from exc

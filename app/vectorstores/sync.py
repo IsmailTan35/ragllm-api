@@ -96,7 +96,7 @@ async def reconcile(store: QdrantStore | None = None, *, rebuild: bool = False) 
             try:
                 cur = await conn.execute("SELECT pg_try_advisory_lock(%s) AS ok", (ADVISORY_LOCK_KEY,))
                 if not (await cur.fetchone())["ok"]:
-                    return {"skipped": True, "reason": "başka bir örnek eşitliyor"}
+                    return {"skipped": True, "reason": "another instance is syncing"}
                 try:
                     state.state = "syncing"
                     result = await _reconcile_locked(conn, store, rebuild)
@@ -120,7 +120,7 @@ async def reconcile(store: QdrantStore | None = None, *, rebuild: bool = False) 
         state.runs += 1
         if result["upserted"] or result["deleted"] or rebuild:
             log.info(
-                "Qdrant eşitlendi: %d yazıldı, %d silindi (%.0f ms)", result["upserted"], result["deleted"], duration
+                "Qdrant synced: %d written, %d deleted (%.0f ms)", result["upserted"], result["deleted"], duration
             )
         return {**result, "duration_ms": duration}
 
@@ -173,9 +173,9 @@ async def _safe_reconcile() -> bool:
         return True
     except VectorStoreError as exc:
         # Qdrant is optional; do not log on every attempt while it is down.
-        log.debug("Qdrant eşitlenemedi: %s", exc)
+        log.debug("Could not sync Qdrant: %s", exc)
     except Exception:  # noqa: BLE001 - the background task must not die on any error
-        log.exception("Qdrant eşitlemesi hata verdi")
+        log.exception("Qdrant sync failed")
     return False
 
 
@@ -186,8 +186,10 @@ async def run() -> None:
         try:
             ok = await _safe_reconcile()
             if not ok and not announced:
-                log.info("Qdrant'a ulaşılamıyor (%s); arama pgvector ile sürer, eşitleme arka planda denenecek.",
-                         settings.qdrant_url)
+                log.info(
+                    "Cannot reach Qdrant (%s); search continues with pgvector, sync will be retried in the background.",
+                    settings.qdrant_url,
+                )
                 announced = True
             if ok:
                 announced = False
@@ -206,7 +208,7 @@ async def run() -> None:
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - reconnect if the database connection dropped
-            log.warning("Eşitleme dinleyicisi koptu, yeniden bağlanılacak", exc_info=True)
+            log.warning("The sync listener disconnected; it will reconnect", exc_info=True)
         finally:
             state.listening = False
         await asyncio.sleep(RETRY_SECONDS)

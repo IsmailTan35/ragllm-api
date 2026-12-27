@@ -10,7 +10,7 @@ This repository holds the backend, `docker-compose.yml` and the evaluation set. 
 
 Contents: [Quick start](#quick-start) · [Architecture](#architecture) · [Features](#features) · [Measured results](#measured-results) · [Tests](#tests) · [Changing models](#changing-models) · [Troubleshooting](#troubleshooting) · [Extending the project](#extending-the-project) · [Further documentation](#further-documentation)
 
-> The interface, API error messages and most of the evaluation set are in Turkish; code, comments and documentation are in English. The system is built for Turkish and English content.
+> The interface, API messages, command-line output, code, comments and documentation are in English. The system is built for Turkish and English content, so some things are still Turkish: the prompts sent to the answer model (system prompt templates, query rewriting and expansion; the evaluation judge's prompts are English), the abstention sentence (`Bu bilgi yüklenen belgelerde bulunmuyor.`) and the markers written into extracted text and embedding prefixes (`Belge:`, `Başlık:`, `Konuşmacı notu:`...). The evaluation set and the sample documents are in Turkish and English.
 
 ## Quick start
 
@@ -144,7 +144,7 @@ Endpoints and fields: [docs/api/ingestion.md](docs/api/ingestion.md).
 
 - **Sources:** file upload (`POST /api/documents`), import from a URL (`/url`), pasted text (`/text`). File limit: 50 MB.
 - **Types:** PDF, DOCX, PPTX, XLSX, CSV/TSV, HTML, EPUB, e-mail (`.eml`), Markdown, TXT and images (PNG, JPG, TIFF, BMP, WEBP).
-- **Text extraction:** PDFs are read page by page; a page with fewer than 50 characters of text is rendered at 200 DPI and passed to Tesseract (`tur+eng`). Images go straight to OCR. Each PPTX slide, XLSX sheet and EPUB chapter counts as a page. Spreadsheet rows become `Header: value; Header: value` text. Navigation, footers and sidebars are removed from HTML.
+- **Text extraction:** PDFs are read page by page; a page with fewer than 50 characters of text is rendered at 200 DPI and passed to Tesseract (`tur+eng`). Images go straight to OCR. Each PPTX slide, XLSX sheet and EPUB chapter counts as a page. Spreadsheet rows become `Header: value; Header: value` text, using the sheet's own column headers. Navigation, footers and sidebars are removed from HTML.
 - **Chunking:** four strategies. `recursive` (default; about 1200 characters with 200 overlap), `markdown` (by headings), `sentence` (at sentence boundaries; does not split Turkish abbreviations), `semantic` (where the embedding similarity of consecutive sentences drops). Strategy, size, overlap and "contextual chunks" (document name and heading path are added to the embedded text) are chosen at upload. `POST /api/documents/{id}/reindex` changes them without uploading the file again.
 - **Duplicate detection:** if the same content (SHA-256) was uploaded before, the existing document is returned. `on_duplicate=allow` uploads it anyway.
 - **Organisation:** collections (a document belongs to one collection), tags, free-form metadata.
@@ -491,6 +491,7 @@ Number ranges are reserved per area to avoid clashes. If two files use the same 
 - Do not edit an applied file; add a new one. An edited file logs a warning at startup and is not run again.
 - Write files so they can be re-run (`CREATE TABLE IF NOT EXISTS`, `ADD COLUMN IF NOT EXISTS`) and never delete existing data.
 - The order is not "everything above the last applied number": if `0020` is applied and `0012` is added later, `0012` is applied too. Do not depend on another area's migration.
+- A migration normally stays in its own area's range. `0043_default_collection_english.sql` is the exception: it renames the default collection (created by `0020_ingestion.sql`) from "Varsayılan" to "Default" and was numbered with the change that made the interface English.
 - Use the `__EMBED_DIM__` placeholder for the vector dimension. `CREATE INDEX CONCURRENTLY` cannot be used because it does not run inside a transaction.
 
 ### New pipeline stage

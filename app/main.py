@@ -40,12 +40,12 @@ def load_router_modules(package_name: str = ROUTERS_PACKAGE) -> tuple[list[Modul
         try:
             module = importlib.import_module(f"{package_name}.{info.name}")
         except Exception as exc:  # noqa: BLE001 - a half-written module must not take down the whole API
-            log.exception("Router yüklenemedi: %s", info.name)
+            log.exception("Could not load router: %s", info.name)
             errors[info.name] = f"{type(exc).__name__}: {exc}"
             continue
         if not isinstance(getattr(module, "router", None), APIRouter):
-            log.error("Router yüklenemedi: %s içinde `router` (APIRouter) yok", info.name)
-            errors[info.name] = "modülde `router` (APIRouter) tanımlı değil"
+            log.error("Could not load router: %s has no `router` (APIRouter)", info.name)
+            errors[info.name] = "the module does not define `router` (APIRouter)"
             continue
         modules.append(module)
     return modules, errors
@@ -60,7 +60,7 @@ async def _call_hooks(modules: list[ModuleType], hook: str, errors: dict[str, st
         try:
             await func()
         except Exception as exc:  # noqa: BLE001 - one module's startup error must not stop the others
-            log.exception("%s.%s() hata verdi", name, hook)
+            log.exception("%s.%s() failed", name, hook)
             errors[name] = f"{hook}: {type(exc).__name__}: {exc}"
 
 
@@ -72,7 +72,7 @@ def create_app() -> FastAPI:
         await db.init()
         applied = await migrate.run()
         if applied:
-            log.info("%d migration uygulandı: %s", len(applied), ", ".join(applied))
+            log.info("Applied %d migrations: %s", len(applied), ", ".join(applied))
         await _call_hooks(modules, "startup", errors)
         yield
         await _call_hooks(list(reversed(modules)), "shutdown", errors)
@@ -90,9 +90,9 @@ def create_app() -> FastAPI:
     for module in modules:
         app.include_router(module.router)
     log.info(
-        "Router'lar yüklendi: %s%s",
+        "Routers loaded: %s%s",
         ", ".join(m.__name__.rsplit(".", 1)[-1] for m in modules),
-        f" (yüklenemeyen: {', '.join(errors)})" if errors else "",
+        f" (failed to load: {', '.join(errors)})" if errors else "",
     )
     return app
 

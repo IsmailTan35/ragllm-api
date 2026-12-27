@@ -23,40 +23,40 @@ function Wait-Health {
         if ($LASTEXITCODE -eq 0 -and $json -match '"embed_ready":true' -and $json -match '"llm_ready":true') { return $json }
         Start-Sleep -Seconds 2
     }
-    throw "Backend 120 saniyede saglikli hale gelmedi: $json"
+    throw "Backend did not become healthy within 120 seconds: $json"
 }
 
-Write-Host "== 1) Servisler"
+Write-Host "== 1) Services"
 docker compose ps -a --format "table {{.Service}}\t{{.State}}\t{{.Status}}"
 $pull = docker compose ps -a --format "{{.Service}} {{.State}} {{.ExitCode}}" | Select-String "^ollama-pull "
 Write-Host "ollama-pull: $pull"
-if ("$pull" -notmatch "exited 0") { Write-Host "  [KALDI] ollama-pull 0 koduyla cikmamis"; $failed++ } else { Write-Host "  [GECTI] ollama-pull 0 koduyla cikmis" }
+if ("$pull" -notmatch "exited 0") { Write-Host "  [FAIL] ollama-pull did not exit with code 0"; $failed++ } else { Write-Host "  [PASS] ollama-pull exited with code 0" }
 docker compose exec -T ollama ollama list
 Write-Host (Wait-Health)
 
 if (-not (Test-Path "$root\tests\fixtures\kargo-taranmis.pdf")) {
-    Write-Host "== Test dosyalari uretiliyor"
-    if ((Invoke-InBackendImage @("/tests/make_fixtures.py")) -ne 0) { throw "Fixture uretimi basarisiz" }
+    Write-Host "== Generating test files"
+    if ((Invoke-InBackendImage @("/tests/make_fixtures.py")) -ne 0) { throw "Fixture generation failed" }
 }
 
-Write-Host "`n== 3-6) API testleri"
+Write-Host "`n== 3-6) API tests"
 if ((Invoke-InBackendImage @("/tests/smoke.py", "main")) -ne 0) { $failed++ }
 
-Write-Host "`n== 2) GPU / VRAM (modeller yuklu iken)"
+Write-Host "`n== 2) GPU / VRAM (with the models loaded)"
 docker compose exec -T ollama ollama ps
 nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv
 $ps = docker compose exec -T ollama ollama ps | Out-String
-if ($ps -match "100% GPU") { Write-Host "  [GECTI] modeller tamamen GPU'da" } else { Write-Host "  [KALDI] modeller tamamen GPU'da degil"; $failed++ }
+if ($ps -match "100% GPU") { Write-Host "  [PASS] models are fully on the GPU" } else { Write-Host "  [FAIL] models are not fully on the GPU"; $failed++ }
 
-Write-Host "`n== 7) Backend yeniden baslatiliyor"
+Write-Host "`n== 7) Restarting the backend"
 docker compose restart backend | Out-Null
 Write-Host (Wait-Health)
 if (Test-Path "$root\tests\.smoke-state.json") {
     if ((Invoke-InBackendImage @("/tests/smoke.py", "persist")) -ne 0) { $failed++ }
 } else {
-    Write-Host "  [KALDI] onceki asama durum dosyasi birakmadi"; $failed++
+    Write-Host "  [FAIL] the previous phase left no state file"; $failed++
 }
 
 Write-Host ""
-if ($failed) { Write-Host "SMOKE: KALDI ($failed asama)"; exit 1 }
-Write-Host "SMOKE: GECTI"
+if ($failed) { Write-Host "SMOKE: FAILED ($failed phases)"; exit 1 }
+Write-Host "SMOKE: PASSED"

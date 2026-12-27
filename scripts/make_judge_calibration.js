@@ -35,6 +35,6 @@ for (const [pos, from, to] of corrupt) {
 }
 fs.writeFileSync(process.argv[3], out.map(o => JSON.stringify(o)).join("\n") + "\n");
 const count = (k, v) => out.filter(o => o[k] === v).length;
-console.log("örnek", out.length, "| doğruluk etiketi", out.filter(o => o.human_correct).length, "| sadakat etiketi", out.filter(o => o.human_faithful).length);
+console.log("examples", out.length, "| correctness labels", out.filter(o => o.human_correct).length, "| faithfulness labels", out.filter(o => o.human_faithful).length);
 console.log("correct", count("human_correct", C), "incorrect", count("human_correct", I), "abstained", count("human_correct", A), "partial", count("human_correct", P));
-console.log("faithful", count("human_faithful", "faithful"), "unfaithful", count("human_faithful", "unfaithful"), "| atlanan:", skipped.join(" "));
+console.log("faithful", count("human_faithful", "faithful"), "unfaithful", count("human_faithful", "unfaithful"), "| skipped:", skipped.join(" "));

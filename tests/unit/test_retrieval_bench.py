@@ -14,7 +14,7 @@ def test_parse_config():
     # If no name is given, the spec itself becomes the name.
     assert bench.parse_config("mode=vector") == ("mode=vector", {"mode": "vector"})
     assert bench.parse_config("ef:ef_search=null") == ("ef", {"ef_search": None})
-    with pytest.raises(ValueError, match="anahtar=değer"):
+    with pytest.raises(ValueError, match="key=value"):
         bench.parse_config("ad:bozuk")
 
 
@@ -30,7 +30,7 @@ def test_presets_are_valid_options(name):
 
 
 def test_unknown_preset():
-    with pytest.raises(ValueError, match="Bilinmeyen deney kümesi"):
+    with pytest.raises(ValueError, match="Unknown preset"):
         bench.preset("yok")
 
 

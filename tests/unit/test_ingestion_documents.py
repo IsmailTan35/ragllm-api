@@ -28,16 +28,16 @@ def test_clean_tags_trims_splits_and_deduplicates_case_insensitively():
     assert store.clean_tags([" İK ", "ik", "politika, 2026 ,", "", "Politika"]) == ["İK", "politika", "2026"]
     assert store.clean_tags(["Hukuk", "hukuk", "HUKUK"]) == ["Hukuk"]
     assert store.clean_tags(None) == []
-    with pytest.raises(ValueError, match="karakter"):
+    with pytest.raises(ValueError, match="characters"):
         store.clean_tags(["x" * 65])
-    with pytest.raises(ValueError, match="en fazla"):
+    with pytest.raises(ValueError, match="at most"):
         store.clean_tags([f"etiket{i}" for i in range(51)])
 
 
 def test_clean_filename_removes_paths_and_control_characters():
     assert store.clean_filename("  ..\\..\\gizli/rapor\x00 2026 .pdf ") == "gizli rapor 2026 .pdf"
     assert store.clean_filename("Yıllık  İzin\tPolitikası.md") == "Yıllık İzin Politikası.md"
-    assert store.clean_filename("///") == "belge"
+    assert store.clean_filename("///") == "document"
     assert store.clean_filename("", "yedek") == "yedek"
     assert len(store.clean_filename("a" * 500)) == store.MAX_FILENAME_LENGTH
 

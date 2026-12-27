@@ -273,7 +273,7 @@ def test_native_hybrid_uses_store_fusion(world):
 def test_native_hybrid_on_unsupported_store_uses_app_side_rrf(world):
     info = {}
     hits = run("soru", [1.0], top_k=5, native_hybrid=True, info=info)
-    assert info["native_hybrid"] is False and "desteklemiyor" in info["note"]
+    assert info["native_hybrid"] is False and "does not support" in info["note"]
     assert len(world["keyword_calls"]) == 1 and hits
 
 

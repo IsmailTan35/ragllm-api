@@ -128,9 +128,9 @@ async def _ask(system: str, user: str, verdicts: tuple[str, ...], model: str | N
     try:
         response = await _get_client().post("/api/chat", json=payload)
     except httpx.HTTPError as exc:
-        raise JudgeError(f"Hakem modeline ulaşılamadı: {exc}") from exc
+        raise JudgeError(f"Could not reach the judge model: {exc}") from exc
     if response.status_code != 200:
-        raise JudgeError(f"Hakem modeli {response.status_code}: {response.text[:300]}")
+        raise JudgeError(f"Judge model {response.status_code}: {response.text[:300]}")
     result = parse_verdict(response.json().get("message", {}).get("content", ""), verdicts)
     result["ms"] = round((time.perf_counter() - start) * 1000, 1)
     return result
